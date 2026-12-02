@@ -234,7 +234,7 @@ async function leakCheck(): Promise<void> {
 
 const rows: Row[] = [
   row('projects whoami renders the /users/me identity', 'projects whoami', {}, { text: ['1 tester Tester User'], reqs: [['GET /users/me']] }),
-  row('projects list asks for the member projects of the current user', 'projects list', {}, { list: [': 1'], reqs: [['GET /users/me'], ['GET /projects', { q: { member: '1' } }]] }),
+  row('projects list asks for the member projects of the current user', 'projects list', {}, { list: [': 1'], reqs: [['GET /projects', { q: { member: '1' } }]], no: [['GET /users/me']] }),
   row('projects get renders metadata and active modules', 'projects get', p1, {
     text: ['Name: Project 1', 'ID: 1', 'Owner: Tester User', 'Members: 3', 'Modules: epics, backlog, kanban, wiki, issues'],
     reqs: [['GET /projects/by_slug', { q: { slug: 'project-1' } }]],
@@ -276,6 +276,7 @@ const rows: Row[] = [
   }),
   row('a list with limit renders that many rows and the full total', 'work list', { type: 'issue', ...p1, limit: 1 }, { list: [': 1 of 3', WORK_RECORD], lines: 2 }),
   row('an unfiltered list is capped at the default page size and reports the true total', 'work list', { type: 'issue', ...p1, q: 'bulk' }, { list: [': 50 of 60', WORK_RECORD], lines: 51 }),
+  row('a server that ignores paging is sliced locally and still reports the full total', 'work list', { type: 'issue', ...p1, q: 'nopage' }, { list: [': 50 of 60', WORK_RECORD], lines: 51 }),
   row('an empty list is one header line, not an error', 'work list', { type: 'issue', ...p1, q: 'empty' }, { list: [': 0'], lines: 1 }),
   row('story list sends assigned_users (never assigned_to), watchers, epic, sprint and closed filters and names every co-assignee', 'work list', {
     type: 'story',
@@ -722,13 +723,21 @@ const rows: Row[] = [
 ];
 
 const invariants: [string, () => void][] = [
-  ['every API request carries x-disable-pagination and a Bearer token, and /auth is called once', () => {
+  ['work lists ask for one server page and every other request disables pagination; all carry a Bearer token and /auth is called once', () => {
     assert.equal(requests.filter((req) => req.method === 'POST' && req.path === '/api/v1/auth').length, 1, 'the token must be cached after one login');
     const api = requests.filter((req) => req.path.startsWith('/api/v1') && req.path !== '/api/v1/auth');
     assert.ok(api.length > 20, 'expected many API requests');
 
+    const paged = api.filter((req) => req.query['page_size'] !== undefined);
+    assert.ok(paged.length >= 3, 'expected work lists to request a server page');
+
+    for (const req of paged) {
+      assert.equal(req.query['page'], '1', `${req.path} must ask for the first page`);
+      assert.equal(req.headers['x-disable-pagination'], undefined, `${req.path} must not disable pagination`);
+    }
+
     for (const req of api) {
-      assert.equal(req.headers['x-disable-pagination'], 'true', `${req.method} ${req.path} missing x-disable-pagination`);
+      if (req.query['page_size'] === undefined) assert.equal(req.headers['x-disable-pagination'], 'true', `${req.method} ${req.path} missing x-disable-pagination`);
       assert.equal(req.headers['authorization'], 'Bearer contract-test-token', `${req.method} ${req.path} missing Bearer auth`);
     }
   }],
@@ -765,8 +774,8 @@ const invariants: [string, () => void][] = [
       assert.equal(requests.filter((req) => req.method === 'GET' && req.path === `/api/v1/${resource}` && req.query['project'] === '1').length, 1, `${resource} must be fetched once`);
     }
   }],
-  ['"me" resolves through GET /users/me', () => {
-    assert.ok(requests.some((req) => req.method === 'GET' && req.path === '/api/v1/users/me'));
+  ['identity comes from the login response: only whoami reads GET /users/me', () => {
+    assert.equal(requests.filter((req) => req.method === 'GET' && req.path === '/api/v1/users/me').length, 1);
   }],
   ['no request ever reached a blocked attachment URL', () => {
     assert.deepEqual(requests.filter((req) => /foreign-attachment|passwd|\/etc\/|data-attachment|redirect-target/.test(req.path) || req.headers.host?.includes('foreign.example.com')), []);
