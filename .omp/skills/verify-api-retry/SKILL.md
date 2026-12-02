@@ -5,7 +5,7 @@ description: Model-check the login, 401 retry and 429 retry loop in src/api.ts, 
 
 # Verify the API retry loop
 
-**Rule.** One `send()` call, behind every `request()` and `getPage()`, sends at most 4 HTTP requests, logs in at most twice, waits for at most 2 throttle retries, and ends.
+**Rule.** One `send()` call, behind every `request()` and `getPage()`, sends at most 4 HTTP requests, logs in at most twice, waits for at most 2 throttle retries, and ends. The model proves this for 1 or 2 concurrent requests; with 3 or more, TLC finds a third login.
 **Harm.** If the bound breaks, one rejected token or one rate limit turns into a request storm against pmdashboard, or a tool call that never returns.
 
 A second rule is the reason this model exists: with two requests in flight and a revoked token, both end up served, and one revocation costs one re-login.
@@ -51,7 +51,7 @@ The spec is `verify/api-retry/ApiRetry.tla`. Each action is one step that anothe
 | Action | Code in `src/api.ts` |
 | --- | --- |
 | `Get` | `getToken`, taking the cached token (`token && Date.now() < tokenExpiresAt`) or starting a login |
-| `Login` | `login` setting `token = data.auth_token`, then `getToken` re-reading `token`. One step: only one microtask separates them, and no interleaving reached it in 120 tries against the real code. |
+| `Login` | `login` setting `token = authToken`, then `getToken` re-reading `token`. One step: only one microtask separates them, and no interleaving reached it in 120 tries against the real code. |
 | `Send` | `fetchData` in `fetchRequest`, after `buildApiUrl` accepted the path. The server answers by the token sent: 401 for a revoked one |
 | `Recv` | the `catch` in `send`: the `401` branch (clear the token only if it equals `fetchError.bearer`, retry once), the `429` branch with `parseRetryAfter` and `MAX_THROTTLE_WAIT_MS`, any other status |
 | `Wait` | `sleep(wait)` then `continue` |
@@ -60,7 +60,7 @@ The spec is `verify/api-retry/ApiRetry.tla`. Each action is one step that anothe
 
 ## Scope
 
-TLC explores every interleaving of these steps for 1 or 2 requests, with the server answering 200, 401, 429 (short or long) or 500 on each send. `single`: 96 states. `pair`: about 14,000 states.
+TLC explores every interleaving of these steps for 1 or 2 requests, with the server answering 200, 401, 429 (short or long) or 500 on each send. `single`: 294 distinct states. `pair`: about 14,000 states.
 
 It assumes:
 - Login always succeeds. A failed login throws from `login` and never enters the retry loop.
