@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { CallToolResult, RegisteredTool, TaigaProject, TaigaUser, ToolAnnotations } from '../types.js';
-import { get } from '../api.js';
+import { authenticatedUser, get } from '../api.js';
 import { resolveProject } from '../taiga.js';
 import { API_ENDPOINTS } from '../constants.js';
 import { createSuccessResponse, guard } from '../utils.js';
@@ -26,7 +26,7 @@ const annotations: ToolAnnotations = { readOnlyHint: true, idempotentHint: true,
 
 const handler = async ({ op, project }: Args): Promise<CallToolResult> => {
   if (op === 'list') {
-    const me = await get<TaigaUser>(API_ENDPOINTS.USERS_ME);
+    const me = await authenticatedUser();
     const projects = await get<TaigaProject[]>(API_ENDPOINTS.PROJECTS, { member: me.id });
 
     return createSuccessResponse(listing('projects', projects.map(projectLine)));
