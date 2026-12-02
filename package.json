@@ -54,6 +54,7 @@
   "author": "negoro26",
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.4.0",
+    "@nkzw/oxlint-config": "4.1.0",
     "@oxlint/plugins": "^1.95.0",
     "@types/node": "^26.6.2",
     "fast-check": "^4.11.0",
