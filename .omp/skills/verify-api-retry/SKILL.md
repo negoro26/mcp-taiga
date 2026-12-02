@@ -81,4 +81,4 @@ Replay the shortest path against the real code before you report it. `gate()` in
 
 `verify/api-retry/coverage.mjs` compares each covered region at the sync commit with the working tree: `getToken`, `login`, `parseRetryAfter`, `fetchRequest` and `send` in `src/api.ts`. `CHANGED` means re-read that region against the table above. If the behavior changed, edit the matching action, then rerun. Move the sync commit forward only after the model matches the code at the new commit and every rule matches its expected result there. When a new step joins the loop, add its region to `REGIONS` in `coverage.mjs` and to the table above.
 
-Sync commit: `98aacb8`
+Sync commit: `46a635f`
