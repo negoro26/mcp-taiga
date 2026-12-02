@@ -19,6 +19,7 @@ type Query = Record<string, string | undefined>;
 interface Match {
   q?: Query;
   body?: JsonBody;
+  exact?: boolean;
   raw?: string[];
   n?: number;
 }
@@ -95,7 +96,11 @@ function matching(window: RecordedRequest[], [route, match = {}]: Expect): numbe
 
   for (const [index, req] of window.entries()) {
     const sameQuery = Object.entries(match.q ?? {}).every(([key, value]) => req.query[key] === value);
-    const sameBody = Object.entries(match.body ?? {}).every(([key, value]) => isDeepStrictEqual(req.body?.[key], value));
+
+    const sameBody = match.exact
+      ? isDeepStrictEqual(req.body, match.body)
+      : Object.entries(match.body ?? {}).every(([key, value]) => isDeepStrictEqual(req.body?.[key], value));
+
     const sameRaw = (match.raw ?? []).every((part) => req.rawBody.includes(part));
 
     if (req.method === method && req.path === wanted && sameQuery && sameBody && sameRaw) found.push(index);
@@ -540,7 +545,7 @@ const rows: Row[] = [
   bad('delete refuses an item that is only assigned to the caller', 'work delete', { type: 'issue', item: 104 }, { text: ['only the creator can delete one'], noWrite: true }),
   row('link POSTs to related_userstories and never PATCHes the story', 'work link', { type: 'story', item: '201', parent: '401' }, {
     text: ['Linked user story #2'],
-    reqs: [['POST /epics/401/related_userstories', { body: { epic: 401, user_story: 201 } }]],
+    reqs: [['POST /epics/401/related_userstories', { body: { epic: 401, user_story: 201 }, exact: true }]],
     no: [['PATCH /userstories/201']],
   }),
   row('unlink DELETEs the related_userstories entry', 'work unlink', { type: 'story', item: '201', parent: '401' }, {
@@ -673,7 +678,7 @@ const rows: Row[] = [
   row('activity today reports an empty day first', 'activity today', { project: '1' }, { text: [/^Nothing logged today/], reqs: [['GET /activity/today', { q: { project: '1' } }]] }),
   row('activity log on a task POSTs the full entry with the onsite default', 'activity log', { project: '1', minutes: 45, task: '#3' }, {
     text: [/45m/],
-    reqs: [['GET /tasks/by_ref', { q: { ref: '3', project: '1' } }], ['POST /activity/entries', { body: { project: 1, minutes: 45, place: 'onsite', overtime: false, kind: 'tasks', task: 301, issue: null, title: '' } }]],
+    reqs: [['GET /tasks/by_ref', { q: { ref: '3', project: '1' } }], ['POST /activity/entries', { body: { project: 1, minutes: 45, place: 'onsite', overtime: false, kind: 'tasks', task: 301, issue: null, title: '' }, exact: true }]],
   }),
   row('activity log of an administrative entry sends the title and no task or issue', 'activity log', {
     project: '1',
@@ -684,7 +689,7 @@ const rows: Row[] = [
     overtime: true,
   }, {
     text: [/Weekly planning/],
-    reqs: [['POST /activity/entries', { body: { project: 1, minutes: 30, place: 'remote', overtime: true, kind: 'administrative', task: null, issue: null, title: 'Weekly planning' } }]],
+    reqs: [['POST /activity/entries', { body: { project: 1, minutes: 30, place: 'remote', overtime: true, kind: 'administrative', task: null, issue: null, title: 'Weekly planning' }, exact: true }]],
   }),
   steps('invalid activity log combinations are rejected before any HTTP request', [
     step('activity log', { project: '1', minutes: 30, kind: 'meetings' }, { err: true, text: [/title is required/i] }),
