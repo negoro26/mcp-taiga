@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { del, get, post, requestedToolNames } from '../api.js';
+import { del, get, getPage, post, requestedToolNames } from '../api.js';
 import { API_ENDPOINTS, ERROR_MESSAGES, MAX_BATCH_SIZE, MAX_LIST_ROWS } from '../constants.js';
 import { assignees, day, details, listing, workLine } from '../format.js';
 import {
@@ -443,13 +443,12 @@ const handler = async ({
     if (!project) throw new Error(ERROR_MESSAGES.MISSING_PROJECT_ID);
     const projectId = await resolveProjectId(project);
     const params = await buildFilters(type, projectId, { assignee, watcher, sprint, status, tags, closed, q, orderBy, parent });
-    const all = await get<TaigaWorkItem[]>(meta.path, params);
-    const rows = all.slice(0, limit ?? MAX_LIST_ROWS);
+    const { items: rows, total } = await getPage<TaigaWorkItem>(meta.path, params, limit ?? MAX_LIST_ROWS);
     const hasMulti = rows.some((r) => Array.isArray(r.assigned_users) && r.assigned_users.length > 1);
     const namesById = hasMulti ? await projectUserNames(projectId) : undefined;
 
     return createSuccessResponse(
-      listing(`${plural} in ${project}`, rows.map((r) => workLine(r, namesById)), all.length),
+      listing(`${plural} in ${project}`, rows.map((r) => workLine(r, namesById)), total),
     );
   }
 

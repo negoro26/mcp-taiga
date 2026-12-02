@@ -1,5 +1,5 @@
 
-import { get, getMetadata, patch } from './api.js';
+import { authenticatedUser, get, getMetadata, patch } from './api.js';
 import { API_ENDPOINTS, ERROR_MESSAGES } from './constants.js';
 import type {
   ApiError,
@@ -177,7 +177,7 @@ export async function resolveMemberId(projectId: number, assignee: string | numb
 }
 
 export async function currentUserId(): Promise<number> {
-  return (await getMetadata<TaigaUser>(API_ENDPOINTS.USERS_ME)).id;
+  return (await authenticatedUser()).id;
 }
 
 export interface OwnedRecord {
