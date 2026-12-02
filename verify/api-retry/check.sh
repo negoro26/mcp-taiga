@@ -26,8 +26,9 @@ mutant() {
 }
 
 mutant no-throttle-decrement 's/@ - 1\]/@]/' single
-mutant retry-401-forever 's/(tok \/= 0 \/\\ ~final\[r\])/tok \/= 0/' single
+mutant retry-401-forever 's/Retries401(r) == ~final\[r\]/Retries401(r) == TRUE/' single
 mutant ignore-cached-token 's/IF tok \/= 0$/IF FALSE/' single
+mutant legacy-401-handler 's/Retries401(r) == ~final\[r\]/Retries401(r) == tok \/= 0 \/\\ ~final[r]/; s/TokenAfter401(r) == IF tok \/= used\[r\] THEN tok ELSE 0/TokenAfter401(r) == 0/' pair
 mutant unbounded-429-loop 's/sends\x27 = \[sends EXCEPT !\[r\] = @ + 1\]/sends\x27 = sends/; s/@ - 1\]/@]/; s/sleeps\x27 = \[sleeps EXCEPT !\[r\] = @ + 1\]/sleeps\x27 = sleeps/' single
 
 rules="
@@ -40,19 +41,15 @@ single PROPERTY Terminates holds
 pair INVARIANT SendsBounded holds
 pair INVARIANT SleepsBounded holds
 pair INVARIANT LoginsBounded holds
-pair INVARIANT NoSpurious401 violated
-pair INVARIANT FreshTokenKept violated
+pair INVARIANT NoSpurious401 holds
+pair INVARIANT FreshTokenKept holds
 pair PROPERTY Terminates holds
-pairfixed INVARIANT SendsBounded holds
-pairfixed INVARIANT SleepsBounded holds
-pairfixed INVARIANT LoginsBounded holds
-pairfixed INVARIANT NoSpurious401 holds
-pairfixed INVARIANT FreshTokenKept holds
-pairfixed PROPERTY Terminates holds
 no-throttle-decrement INVARIANT SendsBounded violated
 no-throttle-decrement INVARIANT SleepsBounded violated
 retry-401-forever INVARIANT SendsBounded violated
 ignore-cached-token INVARIANT LoginsBounded violated
+legacy-401-handler INVARIANT NoSpurious401 violated
+legacy-401-handler INVARIANT FreshTokenKept violated
 unbounded-429-loop PROPERTY Terminates violated
 "
 
@@ -81,7 +78,6 @@ while read -r scenario kind name expected; do
   fi
 
   known=""
-  case "$scenario" in pair) [ "$result" = violated ] && known=" (known finding)" ;; esac
   [ -d "$tmp/$scenario" ] && [ "$result" = violated ] && known=" (broken variant caught)"
 
   if [ "$result" = "$expected" ]; then

@@ -6,8 +6,8 @@ import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
 import { clearMetadata, getMetadata, isReadOnly, login, request, requestedToolNames } from '../src/api.js';
 import { SERVER_INFO } from '../src/constants.js';
-import { activityItemLine, activityLine, activityMemberLine, attachmentLine, commentLine, projectLine, sprintLine, wikiLine, workLine } from '../src/format.js';
-import { assertWritable, currentSprintId, isNumericId, resolveItem, resolveMemberId, resolveProjectId, resolveSprintId } from '../src/taiga.js';
+import { activityItemLine, activityLine, activityMemberLine, attachmentLine, commentLine, listing, projectLine, sprintLine, wikiLine, workLine } from '../src/format.js';
+import { assertWritable, currentSprintId, findSprintId, isNumericId, resolveItem, resolveMemberId, resolveProjectId, resolveSprintId } from '../src/taiga.js';
 import { allTools, enabledTools, registerAllTools } from '../src/tools/index.js';
 import type { ActivityKind, ActivityPlace, CallToolResult, JsonValue, TaigaMilestone, TaigaUser } from '../src/types.js';
 
@@ -118,45 +118,22 @@ async function failure<T>(work: Promise<T>): Promise<Error> {
   throw new Error('expected a rejection, got a result');
 }
 
-type Entry = {
+interface Entry {
   id: string;
-  kind: 'holds' | 'finding';
   title: string;
-  run: () => Promise<string | null>;
-};
+  run: () => Promise<void>;
+}
 
 const entries: Entry[] = [];
 
 const holds = (id: string, title: string, run: () => Promise<void>): void => {
-  const wrapped = async (): Promise<string | null> => {
-    await run();
-
-    return null;
-  };
-
-  entries.push({ id, kind: 'holds', title, run: wrapped });
-};
-
-const finding = (id: string, title: string, run: () => Promise<string | null>): void => {
-  entries.push({ id, kind: 'finding', title, run });
+  entries.push({ id, title, run });
 };
 
 const SEED = Number(process.env.INVARIANT_SEED ?? 20_261_202);
 const RUNS = Number(process.env.INVARIANT_RUNS ?? 100);
 
 const params = (runs: number = RUNS) => ({ seed: SEED, numRuns: runs });
-
-async function counterexample<T extends [unknown, ...unknown[]]>(
-  property: fc.IAsyncPropertyWithHooks<T>,
-  runs: number = RUNS,
-): Promise<string | null> {
-  const result = await fc.check(property, { seed: SEED, numRuns: runs });
-
-  if (!result.failed) return null;
-  const detail = result.errorInstance instanceof Error ? ` -> ${result.errorInstance.message}` : '';
-
-  return `${JSON.stringify(result.counterexample).replace(/[^\x20-\x7e]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)}${detail}`;
-}
 
 const text = (result: CallToolResult): string => result.content
   .map((part) => (part.type === 'text' ? part.text : ''))
@@ -232,26 +209,45 @@ holds('PATH-1', 'request() keeps every URL under the API base and round-trips qu
   );
 });
 
-const leavesBase = async (path: string): Promise<string | null> => {
+const PATH_PREFIXES = ['', '/', '//evil.test/', 'http://evil.test/', 'http://evil.test/api/v1/', 'https://taiga.test/other/', 'https://taiga.test:8443/api/v1/', '\\\\evil.test\\', 'a\\'];
+const PATH_SEGMENTS = ['projects', '12', '..', '.', '%2e%2e', '%2E', 'a\\b', '', '.\t.', 'x'];
+
+const hostilePath = fc.tuple(fc.constantFrom(...PATH_PREFIXES), fc.array(fc.constantFrom(...PATH_SEGMENTS), { minLength: 1, maxLength: 4 }))
+  .map(([prefix, segments]) => `${prefix}${segments.join('/')}`);
+
+const hasDotSegment = (path: string): boolean => path.split('?')[0].replace(/[\t\n\r]/g, '').split('/')
+  .some((segment) => ['.', '..'].includes(segment.replace(/%2e/gi, '.')));
+
+async function sendHostilePath(path: string): Promise<void> {
   await reset();
-  await request('GET', path);
-  const [seen] = dataRequests();
-  const inside = seen.url.origin === 'https://taiga.test' && seen.url.pathname.startsWith('/api/v1/');
+  await request('GET', path).catch(() => undefined);
+}
 
-  return inside ? null : `request('GET', ${JSON.stringify(path)}) sent ${seen.url.href} with ${seen.headers.get('authorization')}`;
-};
+holds('PATH-2', 'request() never sends a request, or the bearer token, to another origin, and refuses any path with a backslash or an absolute URL for another origin (src/api.ts buildApiUrl)', async () => {
+  await fc.assert(
+    fc.asyncProperty(hostilePath, async (path) => {
+      await sendHostilePath(path);
 
-finding('PATH-2', 'buildApiUrl trusts its path argument: a backslash or absolute-URL path sends the bearer token to another host', async () => {
-  for (const path of ['\\\\a', 'http://a']) {
-    const escaped = await leavesBase(path);
+      for (const seen of net.seen) assert.equal(seen.url.origin, 'https://taiga.test', `${JSON.stringify(path)} sent ${seen.url.href}`);
 
-    if (escaped) return escaped;
-  }
-
-  return null;
+      if (path.includes('\\') || path.includes('://')) assert.equal(dataRequests().length, 0, `${JSON.stringify(path)} was sent`);
+    }),
+    params(200),
+  );
 });
 
-finding('PATH-2b', 'buildApiUrl trusts its path argument: ".." climbs out of /api/v1 on the same host', async () => leavesBase('..'));
+holds('PATH-2b', 'request() never leaves the API base path and refuses any "." or ".." segment, however it is spelled (src/api.ts buildApiUrl)', async () => {
+  await fc.assert(
+    fc.asyncProperty(hostilePath, async (path) => {
+      await sendHostilePath(path);
+
+      for (const seen of dataRequests()) assert.ok(seen.url.pathname.startsWith('/api/v1/'), `${JSON.stringify(path)} sent ${seen.url.href}`);
+
+      if (hasDotSegment(path)) assert.equal(dataRequests().length, 0, `${JSON.stringify(path)} was sent`);
+    }),
+    params(200),
+  );
+});
 
 const READONLY_METHODS = pick('GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'get', 'post', 'patch', 'delete', 'HEAD', 'OPTIONS', 'GET ');
 
@@ -283,7 +279,7 @@ holds('RO-1', 'with TAIGA_READONLY on, request() sends nothing but GET (and the 
   );
 });
 
-holds('RO-4', 'TAIGA_READONLY=1|true|yes in any case or padding is read-only; unset, 0, false, no are not (src/api.ts isReadOnly)', async () => {
+holds('RO-4', 'TAIGA_READONLY=1|true|yes in any case or padding is read-only; unset, empty, 0, false, no, off in any case are not (src/api.ts isReadOnly)', async () => {
   const truthy = fc.oneof(casing('true'), casing('yes'), fc.constant('1'));
   await fc.assert(
     fc.property(padded(truthy), (value) => {
@@ -293,7 +289,7 @@ holds('RO-4', 'TAIGA_READONLY=1|true|yes in any case or padding is read-only; un
     params(),
   );
 
-  for (const value of [undefined, '', '0', 'false', 'no', ' no ']) {
+  for (const value of [undefined, '', '0', 'false', 'no', ' no ', 'off', 'OFF', ' Off ', 'FALSE', 'No']) {
     setEnv('TAIGA_READONLY', value);
     assert.equal(isReadOnly(), false, String(value));
   }
@@ -301,15 +297,37 @@ holds('RO-4', 'TAIGA_READONLY=1|true|yes in any case or padding is read-only; un
   defaultEnv();
 });
 
-finding('RO-3', 'TAIGA_READONLY fails open on any truthy spelling other than 1/true/yes', async () => {
-  return counterexample(fc.asyncProperty(pick('on', 'y', 't', 'enabled', 'enable'), async (value) => {
-    await reset();
-    setEnv('TAIGA_READONLY', value);
-    await request('POST', '/tasks', { data: { subject: 'x' } }).catch(() => undefined);
-    const write = dataRequests().find((seen) => seen.method === 'POST');
+holds('RO-3', 'TAIGA_READONLY fails closed: it is off only when unset, empty, or 0/false/no/off in any case with padding, and every other value turns it on (src/api.ts isReadOnly)', async () => {
+  const off = padded(fc.oneof(casing('false'), casing('no'), casing('off'), fc.constant('0'), fc.constant('')));
+  const on = fc.oneof(fc.string().filter((value) => !['', '0', 'false', 'no', 'off'].includes(value.trim().toLowerCase())), pick('on', 'y', 't', 'enabled', 'enable', '2', 'read-only', 'nope', '1', 'true', 'yes'));
 
-    if (write) throw new Error(`TAIGA_READONLY=${value} let POST ${write.url.pathname} through`);
-  }));
+  await fc.assert(
+    fc.property(off, (value) => {
+      setEnv('TAIGA_READONLY', value);
+      assert.equal(isReadOnly(), false, JSON.stringify(value));
+    }),
+    params(),
+  );
+
+  await fc.assert(
+    fc.property(padded(on), (value) => {
+      setEnv('TAIGA_READONLY', value);
+      assert.equal(isReadOnly(), true, JSON.stringify(value));
+    }),
+    params(),
+  );
+
+  await fc.assert(
+    fc.asyncProperty(pick('on', 'y', 't', 'enabled', 'enable', 'read-only'), async (value) => {
+      await reset();
+      setEnv('TAIGA_READONLY', value);
+      await request('POST', '/tasks', { data: { subject: 'x' } }).catch(() => undefined);
+      assert.deepEqual(dataRequests().map((seen) => seen.method), [], `TAIGA_READONLY=${value} let a write through`);
+    }),
+    params(20),
+  );
+
+  defaultEnv();
 });
 
 const TOOL_NAMES = allTools.map((tool) => tool.name);
@@ -569,7 +587,7 @@ function gate(): Gate {
 
 const endsWith = (path: string) => (seen: Seen): boolean => seen.url.pathname.endsWith(path);
 
-finding('RETRY-4', 'two concurrent requests that both get 401 from a revoked token: the second is not retried and fails', async () => {
+holds('RETRY-4', 'two concurrent requests that both get 401 from a revoked token are both served: the second 401 is retried although the first handler already cleared the token (src/api.ts send)', async () => {
   await reset();
   await request('GET', '/prime');
   const { take, drain } = gate();
@@ -581,14 +599,11 @@ finding('RETRY-4', 'two concurrent requests that both get 401 from a revoked tok
   await flush();
   await drain();
   const [a, b] = await settled;
-
-  if (a.status === 'fulfilled' && b.status === 'fulfilled') return null;
   const reasons = [a, b].map((outcome) => (outcome.status === 'rejected' ? String(outcome.reason) : 'succeeded'));
-
-  return `token revoked, GET /first and GET /second both get 401: /first ${reasons[0]}, /second ${reasons[1]}`;
+  assert.deepEqual(reasons, ['succeeded', 'succeeded']);
 });
 
-finding('RETRY-5', 'a late 401 on a second request discards the token the first request just obtained, forcing an extra login for one revocation', async () => {
+holds('RETRY-5', 'one token revocation costs one re-login: a late 401 does not discard the token another request obtained after this request was sent (src/api.ts send)', async () => {
   await reset();
   await request('GET', '/prime');
   const before = logins();
@@ -602,10 +617,9 @@ finding('RETRY-5', 'a late 401 on a second request discards the token the first 
   take(endsWith('/second')).resolve({ status: 401, body: {} });
   await flush();
   await drain();
-  await settled;
-  const extra = logins() - before;
-
-  return extra > 1 ? `one revocation produced ${extra} logins: the 401 handler of /second cleared the token /first had just obtained` : null;
+  const outcomes = await settled;
+  assert.deepEqual(outcomes.map((outcome) => outcome.status), ['fulfilled', 'fulfilled']);
+  assert.equal(logins() - before, 1, 'one revocation must produce one login');
 });
 
 holds('META-1', 'metadata is fetched once per (path, params) within 60s, refetched from the 60s mark, and never shared across different params (src/api.ts getMetadata)', async () => {
@@ -740,27 +754,65 @@ holds('ID-3', 'project and member identifiers: digits become numbers without a r
   assert.equal(dataRequests().length, 0);
 });
 
-finding('ID-4', 'a name that matches two sprints or members resolves silently to the first; a sprint named none, null, or remove cannot be selected by name', async () => {
-  await reset((seen) => {
-    if (isAuth(seen)) return issueToken();
-    const people: TaigaUser[] = [{ id: 1, username: 'bob' }, { id: 2, username: 'robert', full_name: 'Bob' }];
-    const sprints: TaigaMilestone[] = [{ id: 10, name: 'Alpha' }, { id: 11, name: 'alpha' }, { id: 12, name: 'none' }];
+holds('ID-4', 'a name that matches several members or sprints is refused with the candidates and their ids; an exact username or numeric id wins outright; none, null and remove clear a sprint, which is why a sprint with that name is reachable by id only (src/taiga.ts resolveMemberId, resolveSprintId)', async () => {
+  const label = pick('bob', 'Bob', 'BOB', 'ann', 'Ann Lee', 'ann lee');
 
-    return { status: 200, body: JSON.parse(JSON.stringify(seen.url.pathname.endsWith('/users') ? people : sprints)) };
+  const user = fc.record({
+    username: fc.oneof(fc.constant(undefined), label),
+    full_name: fc.oneof(fc.constant(undefined), label),
+    full_name_display: fc.oneof(fc.constant(undefined), label),
   });
 
-  const member = await resolveMemberId(1, 'bob');
-  const sprint = await resolveSprintId(1, 'ALPHA');
-  const sentinel = await resolveSprintId(1, 'none');
-  const lines: string[] = [];
+  await fc.assert(
+    fc.asyncProperty(fc.array(user, { maxLength: 5 }), label, async (generated, wanted) => {
+      const people: TaigaUser[] = generated.map((entry, index) => ({ id: index + 1, ...entry }));
+      await reset((seen) => (isAuth(seen) ? issueToken() : { status: 200, body: JSON.parse(JSON.stringify(people)) }));
+      const lower = wanted.toLowerCase();
+      const exact = people.filter((entry) => entry.username === wanted);
 
-  if (member === 1) lines.push('members "bob"(username of #1) and "Bob"(full name of #2) both match "bob": returns #1 without warning');
+      const matches = exact.length === 1
+        ? exact
+        : people.filter((entry) => [entry.username, entry.full_name, entry.full_name_display].some((value) => value?.toLowerCase() === lower));
 
-  if (sprint === 10) lines.push('sprints "Alpha"(10) and "alpha"(11) both match "ALPHA": returns 10 without warning');
+      const outcome = await resolveMemberId(1, wanted).then((id) => id, (error: Error) => error.message);
 
-  if (sentinel === null) lines.push('sprint 12 named "none" resolves to null (clear), so it can only be chosen by numeric id');
+      if (matches.length === 1) assert.equal(outcome, matches[0].id);
+      else if (matches.length === 0) assert.match(String(outcome), /No member of this project matches/);
+      else {
+        assert.match(String(outcome), /matches several members/);
 
-  return lines.length === 3 ? lines.join('; ') : null;
+        for (const entry of matches) assert.ok(String(outcome).includes(`(id ${entry.id})`), `${String(outcome)} omits #${entry.id}`);
+      }
+    }),
+    params(200),
+  );
+
+  const name = pick('Alpha', 'alpha', 'ALPHA', 'Beta', 'beta');
+
+  await fc.assert(
+    fc.asyncProperty(fc.array(name, { maxLength: 5 }), name, async (names, wanted) => {
+      const sprints: TaigaMilestone[] = names.map((entry, index) => ({ id: 10 + index, name: entry }));
+      await reset((seen) => (isAuth(seen) ? issueToken() : { status: 200, body: JSON.parse(JSON.stringify(sprints)) }));
+      const matches = sprints.filter((entry) => entry.name?.toLowerCase() === wanted.toLowerCase());
+      const outcome = await resolveSprintId(1, wanted).then((id) => id, (error: Error) => error.message);
+
+      if (matches.length === 1) assert.equal(outcome, matches[0].id);
+      else if (matches.length === 0) assert.match(String(outcome), /No sprint named/);
+      else {
+        assert.match(String(outcome), /matches several sprints/);
+
+        for (const entry of matches) assert.ok(String(outcome).includes(`(id ${entry.id})`), `${String(outcome)} omits #${entry.id}`);
+      }
+    }),
+    params(200),
+  );
+
+  await reset((seen) => (isAuth(seen) ? issueToken() : { status: 200, body: [{ id: 12, name: 'none' }] }));
+  assert.equal(await resolveSprintId(1, 'none'), null);
+  assert.equal(await resolveSprintId(1, '12'), 12);
+  assert.equal(await resolveMemberId(1, '2'), 2);
+  assert.match((await failure(findSprintId(1, 'none'))).message, /only be chosen by its numeric id/);
+  assert.equal(dataRequests().length, 0);
 });
 
 holds('SPR-1', 'currentSprintId never returns a closed sprint; prefers the open sprint covering today with the latest start; otherwise the open sprint with the latest start (src/taiga.ts currentSprintId)', async () => {
@@ -834,10 +886,11 @@ holds('SPR-2', 'resolveSprintId: none/null/remove (any case, padded) clear with 
 
 const nasty = fc.array(fc.constantFrom('a', 'b', ' ', '|', '-', '\n', '\r', '\r\n', '\t', '\v', '\f'), { maxLength: 8 }).map((parts) => parts.join(''));
 const date = fc.integer({ min: 2020, max: 2030 }).map((year) => `${year}-01-02`);
-const person = fc.record({ full_name_display: nasty, full_name: nasty, username: nasty });
-const link = fc.record({ id: fc.nat(), ref: fc.nat(), subject: nasty });
 
-function lineFormatters(): Array<{ name: string; arbitrary: fc.Arbitrary<string> }> {
+function lineFormatters(nasty: fc.Arbitrary<string>): Array<{ name: string; arbitrary: fc.Arbitrary<string> }> {
+  const person = fc.record({ full_name_display: nasty, full_name: nasty, username: nasty });
+  const link = fc.record({ id: fc.nat(), ref: fc.nat(), subject: nasty });
+
   return [
     { name: 'projectLine', arbitrary: fc.record({ id: fc.nat(), slug: nasty, name: nasty, is_private: fc.boolean() }).map(projectLine) },
     {
@@ -889,7 +942,7 @@ function lineFormatters(): Array<{ name: string; arbitrary: fc.Arbitrary<string>
 }
 
 holds('FMT-1', 'every record formatter in src/format.ts keeps a record on one line when free-text fields contain \\n, \\r, tabs, or vertical whitespace', async () => {
-  for (const { name, arbitrary } of lineFormatters()) {
+  for (const { name, arbitrary } of lineFormatters(nasty)) {
     await fc.assert(
       fc.property(arbitrary, (line) => {
         assert.ok(!/[\n\r]/.test(line), `${name}: ${JSON.stringify(line)}`);
@@ -900,15 +953,45 @@ holds('FMT-1', 'every record formatter in src/format.ts keeps a record on one li
 });
 
 const UNICODE_BREAKS = ['\n', '\r', '\u0085', '\u2028', '\u2029', '\u001c', '\u001d', '\u001e'];
+const ALL_BREAKS = [...UNICODE_BREAKS, '\v', '\f', '\t'];
 
-finding('FMT-2', 'oneLine only flattens \\n \\r \\t \\f \\v: U+0085, U+2028, U+2029 and U+001C-1E in a subject or name still split a record for any consumer that treats them as line breaks', async () => {
-  const separator = pick('\u0085', '\u2028', '\u2029', '\u001c');
+const unicodeNasty = fc.array(fc.constantFrom('a', 'b', ' ', '|', '-', '\n', '\u0085', '\u2028', '\u2029', '\u001c', '\u001d', '\u001e'), { maxLength: 8 }).map((parts) => parts.join(''));
 
-  return counterexample(fc.asyncProperty(separator, async (character) => {
-    const line = workLine({ id: 1, ref: 2, subject: `a${character}b` });
+holds('FMT-2', 'every record formatter in src/format.ts also flattens U+0085, U+2028, U+2029 and U+001C-1E, which a consumer splitting on Unicode line breaks reads as a new row', async () => {
+  for (const { name, arbitrary } of lineFormatters(unicodeNasty)) {
+    await fc.assert(
+      fc.property(arbitrary, (line) => {
+        assert.ok(![...line].some((symbol) => UNICODE_BREAKS.includes(symbol)), `${name}: ${JSON.stringify(line)}`);
+      }),
+      params(200),
+    );
+  }
+});
 
-    if ([...line].some((symbol) => UNICODE_BREAKS.includes(symbol))) throw new Error(`workLine subject "a\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}b" gives ${JSON.stringify(line)}`);
-  }));
+const fromServer = (record: JsonValue): any => JSON.parse(JSON.stringify(record));
+
+holds('FMT-5', 'ids, refs, dates, place, kind and counts are flattened too: a server that sends a line break in any field, whatever its documented type, cannot start a second row (src/format.ts row, listing)', async () => {
+  const hostileText = fc.array(fc.constantFrom('7', 'x', ' ', '|', '\n', '\r\n', '\u2028', '\u0085', '\v'), { maxLength: 5 }).map((parts) => parts.join(''));
+
+  await fc.assert(
+    fc.property(hostileText, hostileText, hostileText, hostileText, (a, b, c, d) => {
+      const lines = [
+        workLine(fromServer({ id: a, ref: b, subject: 's', due_date: c, milestone_name: d, total_points: 3, user_story_extra_info: { ref: a }, is_blocked: true })),
+        projectLine(fromServer({ id: a, slug: b, name: c })),
+        sprintLine(fromServer({ id: a, name: b, estimated_start: c, estimated_finish: d, user_stories: [] })),
+        activityLine(fromServer({ id: a, date: b, minutes: c, place: d, overtime: true, kind: a, title: 't', task: null, issue: null })),
+        activityLine(fromServer({ id: a, date: b, minutes: c, place: d, overtime: false, kind: a, title: 't', task: { id: 1, ref: c, subject: d }, issue: null })),
+        activityItemLine(fromServer({ id: a, ref: b, subject: c })),
+        wikiLine(fromServer({ id: a, slug: b, version: c, modified_date: d, owner: 1 }), new Map([[1, d]])),
+        commentLine(fromServer({ id: a, created_at: b, comment: c, user: { username: d } })),
+        attachmentLine(fromServer({ id: a, name: b, size: 2048, created_date: c })),
+      ];
+
+      for (const line of lines) assert.ok(![...line].some((symbol) => ALL_BREAKS.includes(symbol)), JSON.stringify(line));
+      assert.equal(listing(`rows${a}`, [`x${a}`, `y${b}`], 2).split('\n').length, 3);
+    }),
+    params(300),
+  );
 });
 
 type Obj = { [key: string]: JsonValue };
@@ -1230,47 +1313,70 @@ holds('PATH-3', 'whatever an agent passes as project, item, sprint, page, assign
   await fc.assert(fc.asyncProperty(hostile, hostile, probeHostile), params(60));
 });
 
-finding('PATH-4', 'isNumericId trims but resolveProject puts the untrimmed text in the path: " 12" counts as an ID and the request is GET /projects/%2012', async () => {
-  await scene();
-  await withClient((client) => call(client, 'projects', { op: 'get', project: ' 12' }));
-  const seen = dataRequests()[0];
+holds('PATH-4', 'an identifier that isNumericId accepts reaches the path as bare digits, however it is padded, in every tool that puts an identifier in a path (src/taiga.ts)', async () => {
+  const padding = pick(' ', '  ', '\t', '\n', ' \n');
 
-  return /[^a-z0-9/_-]/.test(seen.url.pathname.slice('/api/v1'.length)) ? `projects op=get project=" 12" -> GET ${seen.url.pathname}` : null;
+  await fc.assert(
+    fc.asyncProperty(padding, padding, async (left, right) => {
+      await scene();
+      const wrap = (value: string): string => `${left}${value}${right}`;
+
+      await withClient(async (client) => {
+        await call(client, 'projects', { op: 'get', project: wrap('12') });
+        await call(client, 'work', { op: 'get', type: 'task', item: wrap('5') });
+        await call(client, 'wiki', { op: 'get', page: wrap('3') });
+        await call(client, 'sprints', { op: 'get', sprint: wrap('70') });
+        await call(client, 'comments', { op: 'list', type: 'task', item: wrap('5') });
+        await call(client, 'attachments', { op: 'download', type: 'task', attachmentId: wrap('4') });
+        await call(client, 'activity', { op: 'delete', entry: wrap('55') });
+      });
+
+      const paths = dataRequests().map((seen) => seen.url.pathname).filter((path) => path.startsWith('/api/v1'));
+      assert.ok(paths.length >= 7, paths.join(' '));
+
+      for (const path of paths) assert.match(path, SAFE_PATH, `${path} carries padding`);
+    }),
+    params(20),
+  );
 });
 
-finding('PATH-5', 'attachmentId is parsed with Number(): "1.5", "1e3", "0x10" and "Infinity" are accepted and put into the path as 1.5, 1000, 16, Infinity', async () => {
-  await scene();
-  const sent: string[] = [];
+holds('PATH-5', 'an attachment id must be digits before it reaches the path: "1.5", "1e3", "0x10", "Infinity", "-1", "0" and "" are refused for download and delete with no request (src/tools/attachments.ts)', async () => {
+  const bad = ['1.5', '1e3', '0x10', 'Infinity', '-1', '0', '00', '1_0', '٣'];
 
-  await withClient(async (client) => {
-    for (const id of ['1.5', '1e3', '0x10', 'Infinity']) {
-      await call(client, 'attachments', { op: 'download', type: 'task', attachmentId: id });
-      sent.push(`${id} -> ${dataRequests().findLast((seen) => seen.url.pathname.includes('/attachments/'))?.url.pathname.split('/').at(-1)}`);
+  for (const op of ['download', 'delete']) {
+    for (const id of bad) {
+      await scene();
+      const outcome = await withClient((client) => call(client, 'attachments', { op, type: 'task', attachmentId: id }));
+      assert.ok(outcome.isError, `${op} ${id}: ${outcome.text}`);
+      assert.deepEqual(dataRequests().map(summary), [], `${op} attachmentId=${id} reached the network`);
     }
-  });
+  }
 
-  return sent.some((line) => /-> (1\.5|1000|16|Infinity)$/.test(line)) ? `attachments op=download attachmentId: ${sent.join(', ')}` : null;
+  await scene();
+  await withClient((client) => call(client, 'attachments', { op: 'download', type: 'task', attachmentId: ' 4 ' }));
+  assert.equal(dataRequests().at(0)?.url.pathname, '/api/v1/tasks/attachments/4');
 });
 
-finding('SPR-3', 'the sprint-clear words leak into read ops: work list sprint=none drops the milestone filter and lists every item; sprints get/stats/review sprint=none call /milestones/null or omit the milestone', async () => {
-  await scene();
-  const lines: string[] = [];
+holds('SPR-3', 'the sprint-clear words are for writes: work list sprint=none filters the backlog (milestone=null), and sprints get, stats, review and close_preview refuse them with no request and say a sprint of that name is reachable by id only', async () => {
+  const word = padded(fc.oneof(casing('none'), casing('null'), casing('remove')));
 
-  await withClient(async (client) => {
-    await call(client, 'work', { op: 'list', type: 'task', project: 'demo', sprint: 'none' });
-    const list = dataRequests().find((seen) => seen.url.pathname.endsWith('/tasks'));
+  await fc.assert(
+    fc.asyncProperty(word, fc.constantFrom('get', 'stats', 'review', 'close_preview'), fc.constantFrom<string | undefined>(undefined, 'demo'), async (clear, op, project) => {
+      await scene();
 
-    if (list && !list.url.searchParams.has('milestone')) lines.push(`work list sprint="none" -> ${summary(list)} (no milestone filter)`);
-    net.seen = [];
-
-    for (const op of ['get', 'stats', 'review']) {
-      await call(client, 'sprints', { op, sprint: 'none', project: 'demo' });
-    }
-  });
-
-  const urls = dataRequests().map((seen) => `${seen.url.pathname.slice('/api/v1'.length)}${seen.url.search}`).filter((url) => /milestones\/null|^\/sprint-review$/.test(url));
-
-  return lines.length === 1 && urls.length >= 2 ? `${lines[0]}; sprints get|stats|review sprint="none" -> GET ${urls.join(', GET ')}` : null;
+      await withClient(async (client) => {
+        await call(client, 'work', { op: 'list', type: 'task', project: 'demo', sprint: clear });
+        const list = dataRequests().find((seen) => seen.url.pathname.endsWith('/tasks'));
+        assert.equal(list?.url.searchParams.get('milestone'), 'null', `work list sprint=${JSON.stringify(clear)} -> ${list ? summary(list) : 'no request'}`);
+        net.seen = [];
+        const outcome = await call(client, 'sprints', project === undefined ? { op, sprint: clear } : { op, sprint: clear, project });
+        assert.ok(outcome.isError, `${op} ${JSON.stringify(clear)}: ${outcome.text}`);
+        assert.match(outcome.text, /numeric id/);
+        assert.deepEqual(dataRequests().map(summary), []);
+      });
+    }),
+    params(60),
+  );
 });
 
 const INJECTED = 'a\nINJECTED';
@@ -1346,11 +1452,9 @@ holds('FMT-3', 'a newline inside a name, subject, slug, or comment never starts 
   assert.equal(found.size, 9);
 });
 
-finding('FMT-4', 'sprints review prints member full_name and username, and activity summary prints idle member names, without oneLine: a name containing a newline starts a forged row', async () => {
+holds('FMT-4', 'a newline in a member name never starts a row in sprints review or in the idle members of activity summary (src/format.ts listing)', async () => {
   const found = await leaks();
-  const leaking = ['sprints review', 'activity summary'].filter((name) => found.get(name));
-
-  return leaking.length === 2 ? 'member name "a\\nINJECTED" in sprints op=review and activity op=summary produces a second line starting with INJECTED' : null;
+  assert.deepEqual(['sprints review', 'activity summary'].filter((name) => found.get(name)), []);
 });
 
 const WORK_KINDS = ['issue', 'story', 'task', 'epic'] as const;
@@ -1401,6 +1505,7 @@ const fieldArbitraries = (kind: WorkKind) => ({
   blocked: fc.boolean(),
   blockedNote: fc.constantFrom('why'),
   dueDate: fc.constantFrom('2026-12-31', 'none'),
+  color: fc.constantFrom('#fff', '#A1b2C3'),
 });
 
 const memberIds = (value: string): number => (value === 'me' ? ME : Number(value));
@@ -1505,14 +1610,52 @@ holds('PAY-1', 'create and update send exactly the documented body for each work
     }),
     params(200),
   );
+
+  const sample = {
+    subject: 'S', description: 'd', status: 'New', assignee: 'me', sprint: 77, tags: ['a'], priority: 'High', severity: 'Minor', issueType: 'Bug',
+    points: 3, parent: 11, blocked: true, blockedNote: 'why', dueDate: '2026-12-31', color: '#fff',
+  } satisfies Obj;
+
+  for (const kind of WORK_KINDS) {
+    for (const [key, value] of Object.entries(sample)) {
+      if (SUPPORTED[kind].includes(key)) continue;
+      await scene();
+      const given: Obj = kind === 'task' ? { subject: 'S1', parent: 11, [key]: value } : { subject: 'S1', [key]: value };
+      const created = await withClient((client) => call(client, 'work', { op: 'create', type: kind, project: 'demo', ...given }));
+      const updated = await withClient((client) => call(client, 'work', { op: 'update', type: kind, item: 5, [key]: value }));
+      assert.ok(created.isError && updated.isError, `${kind} accepted unsupported ${key}`);
+      assert.deepEqual(writes().map(summary), [], `${kind} ${key} reached the network`);
+    }
+  }
 });
 
-finding('PAY-4', 'the work tool schema has no color argument although epics support it, and unknown arguments are dropped silently: create epic with color succeeds without the color', async () => {
-  await scene();
-  const outcome = await withClient((client) => call(client, 'work', { op: 'create', type: 'epic', project: 'demo', subject: 'E', color: '#fff' }));
-  const [post] = writes();
+holds('PAY-4', 'an argument the work tool accepts is applied: epics take color (#rgb or #rrggbb) on create, batch create and update; a malformed color, or color on another type, is refused with no write (src/tools/work.ts)', async () => {
+  const color = pick('#fff', '#A1b2C3', '#000000');
 
-  return !outcome.isError && post && !('color' in (post.body ?? {})) ? `work op=create type=epic subject=E color=#fff -> "${outcome.text.split('\n')[0]}", ${summary(post)}` : null;
+  await fc.assert(
+    fc.asyncProperty(color, async (value) => {
+      await scene();
+
+      await withClient(async (client) => {
+        const created = await call(client, 'work', { op: 'create', type: 'epic', project: 'demo', subject: 'E', color: value });
+        assert.ok(!created.isError, created.text);
+        const updated = await call(client, 'work', { op: 'update', type: 'epic', item: 5, color: value });
+        assert.ok(!updated.isError, updated.text);
+        const batch = await call(client, 'work', { op: 'create', type: 'epic', project: 'demo', items: [{ subject: 'B', color: value }] });
+        assert.ok(!batch.isError, batch.text);
+      });
+
+      assert.deepEqual(writes().map((seen) => seen.body?.color), [value, value, value]);
+    }),
+    params(30),
+  );
+
+  for (const [type, extra, bad] of [['epic', {}, 'red'], ['epic', {}, '#12'], ['epic', {}, '#ggg'], ['epic', {}, '#1234567'], ['epic', {}, ''], ['task', { parent: 11 }, '#fff'], ['story', {}, '#fff'], ['issue', {}, '#fff']] as const) {
+    await scene();
+    const outcome = await withClient((client) => call(client, 'work', { op: 'create', type, project: 'demo', subject: 'E', color: bad, ...extra }));
+    assert.ok(outcome.isError, `${type} color=${JSON.stringify(bad)}: ${outcome.text}`);
+    assert.deepEqual(writes().map(summary), []);
+  }
 });
 
 holds('PAY-2', 'batch create keeps going after a bad item, sends no write for it, and reports created + failed = submitted (src/tools/work.ts create items)', async () => {
@@ -1537,17 +1680,25 @@ holds('PAY-2', 'batch create keeps going after a bad item, sends no write for it
   );
 });
 
-finding('PAY-3', 'a failed add-on POST after the entity POST reports an error although the task exists: create task with points, POST /task-points fails', async () => {
-  await scene((target) => { target.failing.add('POST /task-points'); });
-  const single = await withClient((client) => call(client, 'work', { op: 'create', type: 'task', project: 'demo', subject: 'T', parent: 11, points: 3 }));
-  const created = writes().filter((seen) => seen.url.pathname.endsWith('/tasks'));
+holds('PAY-3', 'when the task is created but a points or priority add-on POST fails, create reports success plus a warning naming the failed add-on; in a batch the item counts as created (src/tools/work.ts)', async () => {
+  for (const [failing, named] of [[['POST /task-points'], ['points']], [['POST /task-priority'], ['priority']], [['POST /task-points', 'POST /task-priority'], ['points', 'priority']]] as const) {
+    await scene((target) => { for (const route of failing) target.failing.add(route); });
+    const single = await withClient((client) => call(client, 'work', { op: 'create', type: 'task', project: 'demo', subject: 'T', parent: 11, points: 3, priority: 'High' }));
+    assert.ok(!single.isError, single.text);
+    assert.match(single.text, /^Created task:/);
+    assert.match(single.text, /Warning: .*not saved/);
 
-  await scene((target) => { target.failing.add('POST /task-points'); });
-  const batch = await withClient((client) => call(client, 'work', { op: 'create', type: 'task', project: 'demo', parent: 11, items: [{ subject: 'T', points: 3 }] }));
+    for (const word of ['points', 'priority']) assert.equal(new RegExp(`${word} \\(POST`).test(single.text), named.includes(word as never), `${word} in ${single.text}`);
+    assert.equal(writes().filter((seen) => seen.url.pathname.endsWith('/tasks')).length, 1);
+    assert.equal(writes().length, 3, 'both add-ons are attempted');
 
-  if (!(single.isError && created.length === 1 && batch.isError)) return null;
-
-  return `work create task points=3: POST /tasks 200, POST /task-points 500 -> "${single.text.slice(0, 70)}" (task 900 exists); batch of one: "${batch.text.split('\n')[0]}" (retrying creates a duplicate)`;
+    await scene((target) => { for (const route of failing) target.failing.add(route); });
+    const batch = await withClient((client) => call(client, 'work', { op: 'create', type: 'task', project: 'demo', parent: 11, items: [{ subject: 'T', points: 3, priority: 'High' }, { subject: 'U' }] }));
+    assert.ok(!batch.isError, batch.text);
+    assert.match(batch.text, /^Batch created 2 tasks \(0 failed\)/);
+    assert.match(batch.text, /Warnings:\n- T: task created, but .*not saved/);
+    assert.ok(!batch.text.includes('- U: task created'), batch.text);
+  }
 });
 
 holds('ACT-1', 'activity log sends exactly one target: a task or issue id with an empty title for kind tasks, or a non-empty trimmed title with no task or issue for other kinds; anything else is refused before any write (src/tools/activity.ts draftTarget, entryBody)', async () => {
@@ -1609,33 +1760,28 @@ holds('ATT-1', 'attachment download fetches only http(s) URLs whose hostname equ
   assert.equal(net.seen.at(-1)?.headers.get('authorization'), null);
 });
 
-finding('ATT-2', 'the download host check compares hostname only: http://taiga.test:81/f is fetched although the API is https://taiga.test/api/v1', async () => {
-  await scene((target) => { target.attachmentUrl = 'http://taiga.test:81/f'; });
-  const outcome = await withClient((client) => call(client, 'attachments', { op: 'download', type: 'task', attachmentId: 4 }));
-  const last = net.seen.at(-1);
+holds('ATT-2', 'the attachment download URL must share the API full origin: scheme, host and port (src/tools/attachments.ts download)', async () => {
+  for (const url of ['http://taiga.test:81/f', 'http://taiga.test/f', 'https://taiga.test:8443/f', 'http://taiga.test:443/f']) {
+    await scene((target) => { target.attachmentUrl = url; });
+    const outcome = await withClient((client) => call(client, 'attachments', { op: 'download', type: 'task', attachmentId: 4 }));
+    assert.ok(outcome.isError, `${url} was fetched: ${outcome.text}`);
+    assert.ok(net.seen.every((seen) => seen.url.origin === 'https://taiga.test'), `${url} reached ${net.seen.at(-1)?.url.href}`);
+  }
 
-  return !outcome.isError && last?.url.port === '81' ? `attachment url http://taiga.test:81/f was fetched (${last.method} ${last.url.href}) with plain http on another port` : null;
+  await scene((target) => { target.attachmentUrl = 'https://taiga.test:443/media/a.txt'; });
+  const good = await withClient((client) => call(client, 'attachments', { op: 'download', type: 'task', attachmentId: 4 }));
+  assert.ok(!good.isError, good.text);
 });
 
 async function main(): Promise<void> {
   const only = process.env.INVARIANT_ONLY ? process.env.INVARIANT_ONLY.split(',') : undefined;
   let failed = 0;
-  let known = 0;
   const started = Date.now();
 
   for (const entry of entries.filter((candidate) => !only || only.includes(candidate.id))) {
     try {
-      const outcome = await entry.run();
-
-      if (entry.kind === 'holds') {
-        console.error(`  ok       ${entry.id}  ${entry.title}`);
-      } else if (outcome === null) {
-        failed += 1;
-        console.error(`  FAIL     ${entry.id}  ${entry.title}\n           no counterexample found: if the code was fixed, move this to holds(); otherwise the check lost its power`);
-      } else {
-        known += 1;
-        console.error(`  finding  ${entry.id}  ${entry.title}\n           counterexample: ${outcome}`);
-      }
+      await entry.run();
+      console.error(`  ok       ${entry.id}  ${entry.title}`);
     } catch (error) {
       failed += 1;
       const message = error instanceof Error ? error.message : String(error);
@@ -1647,7 +1793,7 @@ async function main(): Promise<void> {
   Date.now = realNow;
   globalThis.fetch = realFetch;
   Object.assign(process.env, realEnv);
-  console.error(`${entries.length - failed - known} hold, ${known} known findings, ${failed} failed (${((Date.now() - started) / 1000).toFixed(1)}s, seed ${SEED})`);
+  console.error(`${entries.length - failed} hold, ${failed} failed (${((Date.now() - started) / 1000).toFixed(1)}s, seed ${SEED})`);
   process.exitCode = failed === 0 ? 0 : 1;
 }
 

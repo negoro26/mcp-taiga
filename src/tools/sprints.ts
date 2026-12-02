@@ -11,7 +11,7 @@ import type {
 } from '../types.js';
 import { get, post } from '../api.js';
 import { API_ENDPOINTS } from '../constants.js';
-import { isNumericId, projectUserNames, resolveProjectId, resolveSprintId } from '../taiga.js';
+import { findSprintId, isNumericId, isSprintClearWord, projectUserNames, resolveProjectId } from '../taiga.js';
 import { sprintLine, workLine, details, listing, day, pointsSum } from '../format.js';
 import { calculateCompletionPercentage, createSuccessResponse, guard } from '../utils.js';
 
@@ -40,6 +40,14 @@ Sprint deletion is not exposed: removing a milestone detaches every story and ta
 
 const annotations: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
+async function readSprintId(op: string, project: string | undefined, sprint: string): Promise<number> {
+  if (!project && !isNumericId(sprint) && !isSprintClearWord(sprint)) {
+    throw new Error(`Project ID or slug is required for op "${op}".`);
+  }
+
+  return findSprintId(project ?? '', sprint);
+}
+
 const handler = async ({ op, project, sprint, name, start, finish }: Args): Promise<CallToolResult> => {
       switch (op) {
         case 'list': {
@@ -58,17 +66,7 @@ const handler = async ({ op, project, sprint, name, start, finish }: Args): Prom
             throw new Error('Sprint ID or name is required for op "get".');
           }
 
-          let sprintId: number | null;
-
-          if (isNumericId(sprint)) {
-            sprintId = Number(sprint);
-          } else {
-            if (!project) {
-              throw new Error('Project ID or slug is required for op "get".');
-            }
-
-            sprintId = await resolveSprintId(project, sprint);
-          }
+          const sprintId = await readSprintId('get', project, sprint);
 
           const milestone = await get<TaigaMilestone>(`/milestones/${sprintId}`);
 
@@ -122,17 +120,7 @@ const handler = async ({ op, project, sprint, name, start, finish }: Args): Prom
             throw new Error('Sprint ID or name is required for op "stats".');
           }
 
-          let sprintId: number | null;
-
-          if (isNumericId(sprint)) {
-            sprintId = Number(sprint);
-          } else {
-            if (!project) {
-              throw new Error('Project ID or slug is required for op "stats".');
-            }
-
-            sprintId = await resolveSprintId(project, sprint);
-          }
+          const sprintId = await readSprintId('stats', project, sprint);
 
           const stats = await get<TaigaMilestoneStats>(`/milestones/${sprintId}/stats`);
           const donePoints = pointsSum(stats.completed_points);
@@ -157,17 +145,7 @@ const handler = async ({ op, project, sprint, name, start, finish }: Args): Prom
             throw new Error('Sprint ID or name is required for op "review".');
           }
 
-          let sprintId: number | null;
-
-          if (isNumericId(sprint)) {
-            sprintId = Number(sprint);
-          } else {
-            if (!project) {
-              throw new Error('Project ID or slug is required for op "review".');
-            }
-
-            sprintId = await resolveSprintId(project, sprint);
-          }
+          const sprintId = await readSprintId('review', project, sprint);
 
           const review = await get<TaigaSprintReview>(API_ENDPOINTS.SPRINT_REVIEW, { milestone: sprintId });
 
@@ -192,17 +170,7 @@ const handler = async ({ op, project, sprint, name, start, finish }: Args): Prom
             throw new Error('Sprint ID or name is required for op "close_preview".');
           }
 
-          let sprintId: number | null;
-
-          if (isNumericId(sprint)) {
-            sprintId = Number(sprint);
-          } else {
-            if (!project) {
-              throw new Error('Project ID or slug is required for op "close_preview".');
-            }
-
-            sprintId = await resolveSprintId(project, sprint);
-          }
+          const sprintId = await readSprintId('close_preview', project, sprint);
 
           const preview = await get<TaigaSprintClosePreview>(API_ENDPOINTS.SPRINT_CLOSE, { milestone: sprintId });
 

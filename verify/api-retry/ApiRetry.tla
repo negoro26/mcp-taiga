@@ -1,7 +1,7 @@
 ---- MODULE ApiRetry ----
 EXTENDS Naturals
 
-CONSTANTS Requests, MaxThrottle, MaxRevokes, ClearOnlyOwnToken
+CONSTANTS Requests, MaxThrottle, MaxRevokes
 
 VARIABLES minValid, revokes, tok, next, pc, used, resp, sends, logins, sleeps, throttle, final, result, discardedFresh
 
@@ -54,9 +54,9 @@ Send(r) ==
   /\ pc' = [pc EXCEPT ![r] = "recv"]
   /\ UNCHANGED <<minValid, revokes, tok, next, used, logins, sleeps, throttle, final, result, discardedFresh>>
 
-Retries401(r) == IF ClearOnlyOwnToken THEN ~final[r] ELSE (tok /= 0 /\ ~final[r])
+Retries401(r) == ~final[r]
 
-TokenAfter401(r) == IF ClearOnlyOwnToken /\ tok /= used[r] THEN tok ELSE 0
+TokenAfter401(r) == IF tok /= used[r] THEN tok ELSE 0
 
 Recv(r) ==
   /\ pc[r] = "recv"
