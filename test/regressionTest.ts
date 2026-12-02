@@ -1242,7 +1242,7 @@ await check('dc36b95: 5xx is never retried, 429 is retried twice at most and onl
   assert.equal(authCount - authsBefore, 1, 'exactly one re-login per rejected request');
 });
 
-await check('dc36b95: every request asks Taiga for whole collections (x-disable-pagination) with the bearer token', async () => {
+await check('dc36b95: get, post, patch and delete ask Taiga for whole collections (x-disable-pagination) with the bearer token; only getPage paginates', async () => {
   await holds(20, fc.asyncProperty(fc.constantFrom(...senders), async (send) => {
     reset(...everyMethod(() => ok({})));
     await send();
