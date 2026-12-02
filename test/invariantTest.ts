@@ -1125,7 +1125,7 @@ holds('RO-2', 'with TAIGA_READONLY on, every op of every tool reaches the guard 
   assert.ok(net.seen.filter((seen) => seen.method !== 'GET').every(isAuth));
 });
 
-holds('LIST-2', 'every request carries x-disable-pagination: true and the bearer token, so list totals are complete; cached taxonomies, users, points and roles are still what the server sent after every op ran (src/api.ts fetchRequest, getMetadata)', async () => {
+holds('LIST-2', 'work lists ask for one server page and every other request carries x-disable-pagination: true; all carry the bearer token; cached taxonomies, users, points and roles are still what the server sent after every op ran (src/api.ts fetchRequest, getMetadata)', async () => {
   await scene();
 
   await withClient(async (client) => {
@@ -1133,7 +1133,8 @@ holds('LIST-2', 'every request carries x-disable-pagination: true and the bearer
   });
 
   for (const seen of net.seen.filter((candidate) => !isAuth(candidate) && candidate.url.pathname.startsWith('/api/v1'))) {
-    assert.equal(seen.headers.get('x-disable-pagination'), 'true', summary(seen));
+    const paged = seen.url.searchParams.has('page_size');
+    assert.equal(seen.headers.get('x-disable-pagination'), paged ? null : 'true', summary(seen));
     assert.match(seen.headers.get('authorization') ?? '', /^Bearer tok-\d+$/);
   }
 

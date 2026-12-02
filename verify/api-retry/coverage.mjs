@@ -9,7 +9,7 @@ const REGIONS = [
   { file: 'src/api.ts', name: 'login' },
   { file: 'src/api.ts', name: 'parseRetryAfter' },
   { file: 'src/api.ts', name: 'fetchRequest' },
-  { file: 'src/api.ts', name: 'request' },
+  { file: 'src/api.ts', name: 'send' },
 ];
 
 function closing(source, open) {
