@@ -27,8 +27,7 @@
     "prepublishOnly": "npm run check && npm run lint && npm test"
   },
   "dependencies": {
-    "@modelcontextprotocol/node": "^2.1.0",
-    "@modelcontextprotocol/server": "^2.1.0",
+    "@modelcontextprotocol/server": "^2.4.0",
     "zod": "^4.6.5"
   },
   "keywords": [
@@ -54,9 +53,10 @@
   "homepage": "https://github.com/negoro26/mcp-taiga#readme",
   "author": "negoro26",
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.1.0",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@oxlint/plugins": "^1.95.0",
     "@types/node": "^26.6.2",
+    "fast-check": "^4.11.0",
     "oxlint": "^1.95.0",
     "typescript": "^7.0.2"
   },
