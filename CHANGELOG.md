@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.0.1](https://github.com/negoro26/mcp-taiga/compare/v2.0.0...v2.0.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* close every implicit-invariant finding at its root ([cbf84f7](https://github.com/negoro26/mcp-taiga/commit/cbf84f7bf8c9fcabc0621f48b34f616c3f688d49))
+* **lint:** use the identifier name so optional cause and predicate subjects stay exempt ([4ea01d8](https://github.com/negoro26/mcp-taiga/commit/4ea01d8cfff2039c9233b67a1830d3aaf137bfd6))
+* **perf:** fall back to an unpaged read when the server caps page_size below the limit ([5189046](https://github.com/negoro26/mcp-taiga/commit/5189046e75095652c3118ee4320b72867b189dcf))
+
+
+### Performance Improvements
+
+* page work lists on the server and take identity from login ([7990bf1](https://github.com/negoro26/mcp-taiga/commit/7990bf1fde6eabccfcbd67907fa08eaf4d4e6eec))
+
 ## [2.0.0](https://github.com/negoro26/mcp-taiga/compare/v1.0.0...v2.0.0) (2026-11-24)
 
 
