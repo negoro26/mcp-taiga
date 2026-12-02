@@ -246,7 +246,7 @@ export const MUTANTS = [
   },
   {
     name: 'list-total-is-shown-count',
-    edits: [edit('src/api.ts', 'total: body.length }', 'total: Math.min(size, body.length) }')],
+    edits: [edit('src/api.ts', "return { items: body.slice(0, size), total };", 'return { items: body.slice(0, size), total: Math.min(size, total) };')],
     catches: ['LIST-1'],
   },
   {
