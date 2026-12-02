@@ -41,6 +41,7 @@ export function apiBaseUrl(): string {
 
 let token: string | null = null;
 let tokenExpiresAt = 0;
+let user: TaigaUser | null = null;
 
 export function isConfigured(): boolean {
   return Boolean(process.env.TAIGA_USERNAME && process.env.TAIGA_PASSWORD);
@@ -142,7 +143,9 @@ export async function login(username: string, password: string): Promise<AuthRes
 
     if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response));
     const data = await parseResponse<AuthResponse>(response);
-    token = data.auth_token;
+    const { auth_token: authToken, refresh: _refresh, ...profile } = data;
+    token = authToken;
+    user = profile;
     tokenExpiresAt = Date.now() + 12 * 60 * 60 * 1000;
   clearMetadata();
 
@@ -170,6 +173,14 @@ async function getToken(): Promise<string> {
   return token;
 }
 
+export async function authenticatedUser(): Promise<TaigaUser> {
+  await getToken();
+
+  if (!user) throw new Error('Failed to acquire Taiga token');
+
+  return user;
+}
+
 const MAX_THROTTLE_WAIT_MS = 5000;
 
 function parseRetryAfter(header: string | null): number | null {
@@ -190,15 +201,22 @@ export interface RequestOptions {
   params?: QueryParams;
   data?: JsonBody | FormData;
   headers?: Record<string, string>;
+  paginate?: boolean;
 }
 
-async function fetchRequest<T>(method: string, path: string, options: RequestOptions): Promise<T> {
+interface Fetched<T> {
+  body: T;
+  headers: Headers;
+}
+
+async function fetchRequest<T>(method: string, path: string, options: RequestOptions): Promise<Fetched<T>> {
   if (method !== 'GET' && isReadOnly()) {
     throw new Error(`Refusing ${method} ${path}: TAIGA_READONLY is enabled.`);
   }
 
   const headers = new Headers(options.headers);
-  headers.set('x-disable-pagination', 'true');
+
+  if (!options.paginate) headers.set('x-disable-pagination', 'true');
   headers.set('Authorization', `Bearer ${await getToken()}`);
   const init: RequestInit = { method, headers };
 
@@ -217,10 +235,10 @@ async function fetchRequest<T>(method: string, path: string, options: RequestOpt
 
   if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response));
 
-  return parseResponse<T>(response);
+  return { body: await parseResponse<T>(response), headers: response.headers };
 }
 
-export async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+async function send<T>(method: string, path: string, options: RequestOptions): Promise<Fetched<T>> {
   let throttleRetries = 2;
 
   for (;;) {
@@ -260,6 +278,24 @@ export async function request<T>(method: string, path: string, options: RequestO
       throw apiError(err, `${method} ${path}`);
     }
   }
+}
+
+export async function request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+  return (await send<T>(method, path, options)).body;
+}
+
+export async function getPage<T>(path: string, params: QueryParams, size: number): Promise<{ items: T[]; total: number }> {
+  const { body, headers } = await send<T[]>('GET', path, { params: { ...params, page: 1, page_size: size }, paginate: true });
+  const count = headers.get('x-pagination-count');
+  const total = count === null ? body.length : Number(count);
+
+  if (count !== null && body.length < Math.min(size, total)) {
+    const all = await get<T[]>(path, params);
+
+    return { items: all.slice(0, size), total: all.length };
+  }
+
+  return { items: body.slice(0, size), total };
 }
 
 export const get = <T>(path: string, params?: QueryParams): Promise<T> => request<T>('GET', path, { params });

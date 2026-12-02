@@ -5,10 +5,10 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { get, isConfigured } from './api.js';
+import { authenticatedUser, get, isConfigured } from './api.js';
 import { API_ENDPOINTS, RESOURCE_URIS, SERVER_INFO } from './constants.js';
 import { enabledTools, registerAllTools } from './tools/index.js';
-import type { TaigaProject, TaigaUser } from './types.js';
+import type { TaigaProject } from './types.js';
 
 const envPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.env');
 
@@ -31,7 +31,7 @@ function createServer(): McpServer {
       mimeType: 'application/json',
     },
     async (uri: URL) => {
-      const projects = await get<TaigaProject[]>(API_ENDPOINTS.PROJECTS, { member: (await get<TaigaUser>(API_ENDPOINTS.USERS_ME)).id });
+      const projects = await get<TaigaProject[]>(API_ENDPOINTS.PROJECTS, { member: (await authenticatedUser()).id });
 
       return {
         contents: [{

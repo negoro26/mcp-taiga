@@ -86,7 +86,12 @@ export async function serve(routes: Route[]): Promise<FakeServer> {
       }
     }
 
-    const [status, payload, headers = {}] = reply;
+    const [status, served, headers = {}] = reply;
+    const pageSize = Math.min(Number(query['page_size']), 1000);
+    const paginated = method === 'GET' && Array.isArray(served) && pageSize > 0 && !req.headers['x-disable-pagination'] && query['q'] !== 'nopage';
+    const payload = paginated ? served.slice((Number(query['page'] ?? 1) - 1) * pageSize, Number(query['page'] ?? 1) * pageSize) : served;
+
+    if (paginated) headers['x-pagination-count'] = String(served.length);
 
     if (Buffer.isBuffer(payload)) {
       res.writeHead(status, headers);
@@ -179,6 +184,7 @@ const issues = [
 ];
 
 const bulkIssues = Array.from({ length: 60 }, (_, index) => fixture(200 + index, 200 + index, `Bulk issue ${index + 1}`));
+const hugeIssues = Array.from({ length: 1100 }, (_, index) => fixture(2000 + index, 2000 + index, `Huge issue ${index + 1}`));
 
 const stories = [
   fixture(201, 2, 'Story 1', {
@@ -354,7 +360,7 @@ export function taigaRoutes(): Route[] {
     ...attachmentRoutes,
 
     ['POST', '/issues', ({ body }) => (body['subject'] === 'FORCE_FAIL_BATCH' ? [400, { _error_message: 'Invalid issue creation' }] : [201, { ...issues[0], subject: body['subject'], project: Number(body['project']) || 1 }])],
-    ['GET', '/issues', ({ query }) => [200, query['q'] === 'empty' ? [] : query['q'] === 'bulk' ? bulkIssues : issues.slice(0, 3)]],
+    ['GET', '/issues', ({ query }) => [200, query['q'] === 'empty' ? [] : query['q'] === 'huge' ? hugeIssues : query['q'] === 'bulk' || query['q'] === 'nopage' ? bulkIssues : issues.slice(0, 3)]],
     ...workRoutes('issues', issues),
 
     ['POST', '/userstories', ({ body }) => [201, { ...stories[0], subject: body['subject'], project: Number(body['project']) || 1 }]],
