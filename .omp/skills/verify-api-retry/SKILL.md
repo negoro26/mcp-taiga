@@ -1,11 +1,11 @@
 ---
 name: verify-api-retry
-description: Model-check the login, 401 retry and 429 retry loop in src/api.ts, including two concurrent requests that share one token. Use before changing getToken, login, parseRetryAfter, fetchRequest or request in src/api.ts, and whenever `npm run verify:retry` reports a covered region as CHANGED.
+description: Model-check the login, 401 retry and 429 retry loop in src/api.ts, including two concurrent requests that share one token. Use before changing getToken, login, parseRetryAfter, fetchRequest or send in src/api.ts, and whenever `npm run verify:retry` reports a covered region as CHANGED.
 ---
 
 # Verify the API retry loop
 
-**Rule.** One `request()` call sends at most 4 HTTP requests, logs in at most twice, waits for at most 2 throttle retries, and ends.
+**Rule.** One `send()` call, behind every `request()` and `getPage()`, sends at most 4 HTTP requests, logs in at most twice, waits for at most 2 throttle retries, and ends.
 **Harm.** If the bound breaks, one rejected token or one rate limit turns into a request storm against pmdashboard, or a tool call that never returns.
 
 A second rule is the reason this model exists: with two requests in flight and a revoked token, both should end up served. They do not. See the known findings.
@@ -41,7 +41,7 @@ The check also runs four broken variants of the spec and requires each to be cau
 
 **1. The second 401 fails (`NoSpurious401`).**
 1. The cached token has been revoked on the server. Requests A and B both send with it.
-2. The server answers A with 401. `request()` sets `token = null` and calls `fetchRequest` again, which logs in.
+2. The server answers A with 401. `send()` sets `token = null` and calls `fetchRequest` again, which logs in.
 3. The server answers B with 401. The catch block tests `status === 401 && token`. `token` is `null`, so B skips the retry branch.
 4. B throws `GET /second failed (HTTP 401)`. Credentials were fine. A re-login would have served it.
 
@@ -62,7 +62,7 @@ The spec is `verify/api-retry/ApiRetry.tla`. Each action is one step that anothe
 | `Get` | `getToken`, taking the cached token (`token && Date.now() < tokenExpiresAt`) or starting a login |
 | `Login` | `login` setting `token = data.auth_token`, then `getToken` re-reading `token`. One step: only one microtask separates them, and no interleaving reached it in 120 tries against the real code. |
 | `Send` | `fetchData` in `fetchRequest`. The server answers by the token sent: 401 for a revoked one |
-| `Recv` | the `catch` in `request`: `401 && token` retry branch, `429` branch with `parseRetryAfter` and `MAX_THROTTLE_WAIT_MS`, any other status |
+| `Recv` | the `catch` in `send`: `401 && token` retry branch, `429` branch with `parseRetryAfter` and `MAX_THROTTLE_WAIT_MS`, any other status |
 | `Wait` | `sleep(wait)` then `continue` |
 | `Revoke` | the server dropping every token issued so far (`MaxRevokes` times) |
 | `429short`, `429long` | `Retry-After` at most or over `MAX_THROTTLE_WAIT_MS` (5 s) |
@@ -88,6 +88,6 @@ Replay the shortest path against the real code before you report it. `gate()` in
 
 ## Keep it in step
 
-`verify/api-retry/coverage.mjs` compares each covered region at the sync commit with the working tree: `getToken`, `login`, `parseRetryAfter`, `fetchRequest` and `request` in `src/api.ts`. `CHANGED` means re-read that region against the table above. If the behavior changed, edit the matching action, then rerun. Move the sync commit forward only after the model matches the code at the new commit and every rule matches its expected result there. When a new step joins the loop, add its region to `REGIONS` in `coverage.mjs` and to the table above.
+`verify/api-retry/coverage.mjs` compares each covered region at the sync commit with the working tree: `getToken`, `login`, `parseRetryAfter`, `fetchRequest` and `send` in `src/api.ts`. `CHANGED` means re-read that region against the table above. If the behavior changed, edit the matching action, then rerun. Move the sync commit forward only after the model matches the code at the new commit and every rule matches its expected result there. When a new step joins the loop, add its region to `REGIONS` in `coverage.mjs` and to the table above.
 
-Sync commit: `27986b8`
+Sync commit: `98aacb8`
