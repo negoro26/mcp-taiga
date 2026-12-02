@@ -26,6 +26,8 @@ jobs:
     steps:
       - id: release
         uses: googleapis/release-please-action@v4
+        with:
+          release-type: node
 
   test:
     name: Verify Build and Tests

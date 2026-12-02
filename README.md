@@ -183,7 +183,7 @@ Comments are banned in source and enforced by the `anti-slop/no-comments` lint r
 
 ## Contributing
 
-Pull requests target `main`. See [CONTRIBUTING.md](CONTRIBUTING.md) for releases and commit rules.
+Pull requests target `main`. Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `feat` bumps the minor version, `fix` the patch, and `feat!` or a `BREAKING CHANGE:` footer the major. Merging to `main` makes release-please open a release PR; merging that tags, releases, and publishes to npm.
 
 ## License
 
