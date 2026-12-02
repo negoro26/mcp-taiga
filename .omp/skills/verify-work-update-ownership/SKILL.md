@@ -85,4 +85,4 @@ Replay the shortest path against the real code before you report it. Add a scena
 
 `CHANGED` means re-read that region against the table above. If the behavior changed, edit the matching action, then rerun. Move the sync commit forward only after the model matches the code at the new commit, and the rules match their expected results there. When a new step joins the flow, add its region to `REGIONS` in `coverage.mjs` and to the table above.
 
-Sync commit: `d5c6d14`
+Sync commit: `cbf84f7`

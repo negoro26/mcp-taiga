@@ -781,7 +781,7 @@ await check('e1153ca: the MCP handshake reports the name and version of package.
   }));
 });
 
-const fragmentArb = fc.constantFrom('a', 'Z', ' ', '\n', '\r', '\r\n', '\t', '\f', '\v', '#999 Forged | id=999', '|', '-');
+const fragmentArb = fc.constantFrom('a', 'Z', ' ', '\n', '\r', '\r\n', '\t', '\f', '\v', '\u0085', '\u2028', '\u2029', '#999 Forged | id=999', '|', '-');
 const textArb = fc.array(fragmentArb, { maxLength: 6 }).map((parts) => parts.join(''));
 
 await check('dc36b95: free text from Taiga can never start a new line in a list row (line forgery)', async () => {
@@ -810,7 +810,7 @@ await check('dc36b95: free text from Taiga can never start a new line in a list 
     ];
 
     for (const row of rows) {
-      assert.doesNotMatch(row, /[\r\n]/, `row spans several lines: ${JSON.stringify(row)}`);
+      assert.doesNotMatch(row, /[\r\n\u0085\u2028\u2029]/, `row spans several lines: ${JSON.stringify(row)}`);
     }
 
     assert.equal(listing('rows', rows).split('\n').length, rows.length + 1);
