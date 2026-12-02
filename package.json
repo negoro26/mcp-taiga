@@ -20,10 +20,13 @@
     "check": "tsc --noEmit",
     "lint": "oxlint src test",
     "start": "node dist/src/index.js",
-    "test": "npm run build && node dist/test/protocolTest.js && node dist/test/apiContractTest.js && node dist/test/regressionTest.js && node verify/ownership/replay.mjs",
+    "test": "npm run build && node dist/test/protocolTest.js && node dist/test/apiContractTest.js && node dist/test/regressionTest.js && node dist/test/invariantTest.js && node verify/ownership/replay.mjs",
     "test:protocol": "npm run build && node dist/test/protocolTest.js",
     "test:contract": "npm run build && node dist/test/apiContractTest.js",
+    "test:invariants": "npm run build && node dist/test/invariantTest.js",
     "verify:ownership": "sh verify/ownership/check.sh",
+    "verify:retry": "sh verify/api-retry/check.sh",
+    "verify:invariants": "node verify/invariants/check.mjs",
     "prepublishOnly": "npm run check && npm run lint && npm test"
   },
   "dependencies": {
