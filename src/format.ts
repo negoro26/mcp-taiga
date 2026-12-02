@@ -15,14 +15,26 @@ import type {
 
 const NONE = '-';
 
-function oneLine(text?: string | null): string {
-  let flat = String(text ?? '');
+const LINE_BREAKS = ['\n', '\r', '\t', '\f', '\v', '\u0085', '\u2028', '\u2029', '\u001c', '\u001d', '\u001e'];
 
-  for (const character of ['\n', '\r', '\t', '\f', '\v']) {
+function flatten(text: string): string {
+  let flat = text;
+
+  for (const character of LINE_BREAKS) {
     flat = flat.split(character).join(' ');
   }
 
-  return flat.split(' ').filter(Boolean).join(' ');
+  return flat;
+}
+
+export function oneLine(text?: string | number | null): string {
+  return flatten(String(text ?? '')).split(' ').filter(Boolean).join(' ');
+}
+
+type Cell = string | number | null | undefined | Cell[];
+
+function cellText(cell: Cell): string {
+  return Array.isArray(cell) ? cell.map(cellText).filter(Boolean).join(' ') : oneLine(cell);
 }
 
 export function userName(info?: UserRef | null): string | null {
@@ -57,21 +69,21 @@ export function pointsSum(value?: PointsValue | null): number {
   return parts.reduce((sum, part) => sum + (Number(part) || 0), 0);
 }
 
-function row(...cells: (string | number | null | undefined)[]): string {
-  return cells.filter((cell) => cell !== undefined && cell !== null && cell !== '' && cell !== NONE).join(' | ');
+function row(...cells: Cell[]): string {
+  return cells.map(cellText).filter((cell) => cell !== '' && cell !== NONE).join(' | ');
 }
 
 export function projectLine(project: TaigaProject): string {
-  return row(`${project.id} ${oneLine(project.slug)}`, oneLine(project.name), project.is_private ? 'private' : null);
+  return row([project.id, project.slug], project.name, project.is_private ? 'private' : null);
 }
 
 export function workLine(item: TaigaWorkItem, namesById?: Map<number, string>, show: { sprint?: boolean } = {}): string {
   return row(
-    `#${item.ref} ${oneLine(item.subject)}`,
-    oneLine(item.status_extra_info?.name),
-    show.sprint === false ? null : oneLine(item.milestone_name || item.milestone_extra_info?.name),
-    oneLine(assignees(item, namesById)),
-    oneLine(item.priority_extra_info?.name),
+    [`#${item.ref}`, item.subject],
+    item.status_extra_info?.name,
+    show.sprint === false ? null : item.milestone_name || item.milestone_extra_info?.name,
+    assignees(item, namesById),
+    item.priority_extra_info?.name,
     item.total_points ? `${pointsSum(item.total_points)}pts` : null,
     item.user_story_extra_info ? `story #${item.user_story_extra_info.ref}` : null,
     item.is_blocked ? 'blocked' : null,
@@ -85,7 +97,7 @@ export function sprintLine(sprint: TaigaMilestone): string {
     ? `${pointsSum(sprint.closed_points)}/${pointsSum(sprint.total_points)}pts` : null;
 
   return row(
-    `${sprint.id} ${oneLine(sprint.name)}`,
+    [sprint.id, sprint.name],
     `${day(sprint.estimated_start)}..${day(sprint.estimated_finish)}`,
     sprint.closed ? 'closed' : 'open',
     sprint.user_stories ? `${sprint.user_stories.length} stories` : null,
@@ -95,7 +107,7 @@ export function sprintLine(sprint: TaigaMilestone): string {
 
 export function activityLine(entry: ActivityEntry): string {
   const link = entry.task ?? entry.issue;
-  const target = link ? `${entry.task ? 'task' : 'issue'} #${link.ref} ${oneLine(link.subject)}` : oneLine(entry.title);
+  const target: Cell = link ? [entry.task ? 'task' : 'issue', `#${link.ref}`, link.subject] : entry.title;
 
   return row(
     `${entry.id}`,
@@ -109,7 +121,7 @@ export function activityLine(entry: ActivityEntry): string {
 }
 
 export function activityItemLine(item: ActivityLink): string {
-  return row(`#${item.ref} ${oneLine(item.subject)}`, `id=${item.id}`);
+  return row([`#${item.ref}`, item.subject], `id=${item.id}`);
 }
 
 export function activityMemberLine(member: ActivitySummaryRow): string {
@@ -119,15 +131,15 @@ export function activityMemberLine(member: ActivitySummaryRow): string {
     if (minutes > 0) parts.push(`${kind} ${minutes}m`);
   }
 
-  return row(oneLine(member.user.name), `${member.total}m`, member.overtime > 0 ? `overtime ${member.overtime}m` : null, parts.join(', '));
+  return row(member.user.name, `${member.total}m`, member.overtime > 0 ? `overtime ${member.overtime}m` : null, parts.join(', '));
 }
 
 export function wikiLine(page: TaigaWikiPage, namesById?: Map<number, string>): string {
   return row(
-    `${page.id} ${oneLine(page.slug)}`,
+    [page.id, page.slug],
     page.version ? `v${page.version}` : null,
     day(page.modified_date),
-    page.owner !== undefined ? oneLine(namesById?.get(page.owner)) : undefined,
+    page.owner !== undefined ? namesById?.get(page.owner) : undefined,
   );
 }
 
@@ -135,8 +147,8 @@ export function commentLine(entry: TaigaHistoryEntry): string {
   const user = oneLine(entry.user?.username || userName(entry.user)) || '?';
 
   return row(
-    `${String(entry.id).slice(0, 8)} ${day(entry.created_at)}`,
-    `${user}: ${oneLine(entry.comment)}`,
+    [String(entry.id).slice(0, 8), day(entry.created_at)],
+    [`${user}:`, entry.comment],
     entry.edit_comment_date ? 'edited' : null,
   );
 }
@@ -146,7 +158,7 @@ export function attachmentLine(attachment: TaigaAttachment): string {
     ? `${Math.max(1, Math.round(attachment.size / 1024))}KB`
     : null;
 
-  return row(`${attachment.id} ${oneLine(attachment.name)}`, size, day(attachment.created_date));
+  return row([attachment.id, attachment.name], size, day(attachment.created_date));
 }
 
 export function details(pairs: [string, string | number | null | undefined][]): string {
@@ -163,7 +175,7 @@ export function details(pairs: [string, string | number | null | undefined][]): 
 
 export function listing(what: string, rows: string[], total?: number): string {
   const shown = total !== undefined && total !== rows.length ? `${rows.length} of ${total}` : String(rows.length);
-  const header = `${what}: ${shown}`;
+  const header = flatten(`${what}: ${shown}`);
 
-  return rows.length === 0 ? header : `${header}\n${rows.join('\n')}`;
+  return rows.length === 0 ? header : `${header}\n${rows.map(flatten).join('\n')}`;
 }

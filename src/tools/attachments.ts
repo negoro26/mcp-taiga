@@ -2,7 +2,7 @@ import { access, readFile, writeFile } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { z } from 'zod';
 import { apiBaseUrl, get, del, request } from '../api.js';
-import { assertWritable, resolveItem, itemType, resolveWikiPage } from '../taiga.js';
+import { assertWritable, isNumericId, resolveItem, itemType, resolveWikiPage } from '../taiga.js';
 import { createSuccessResponse, guard } from '../utils.js';
 import { attachmentLine, details, listing } from '../format.js';
 import { MAX_ATTACHMENT_BYTES } from '../constants.js';
@@ -52,6 +52,16 @@ function detectMimeType(fileName?: string): string {
   }
 
   return 'application/octet-stream';
+}
+
+function attachmentPathId(attachmentId: string | number): string {
+  const id = String(attachmentId).trim();
+
+  if (!isNumericId(id) || Number(id) === 0) {
+    throw new Error(`Invalid attachment ID "${attachmentId}".`);
+  }
+
+  return id;
 }
 
 const attachmentSizeError = (size: number): Error => {
@@ -209,11 +219,7 @@ const handler = async ({
 
         if (!attachmentId) throw new Error('attachmentId is required for op "download".');
 
-        const id = Number(attachmentId);
-
-        if (!id || Number.isNaN(id)) {
-          throw new Error(`Invalid attachment ID "${attachmentId}".`);
-        }
+        const id = attachmentPathId(attachmentId);
 
         const targetType: ItemTypeKey = type === 'story' ? 'user_story' : type;
         const meta = itemType(targetType);
@@ -231,8 +237,8 @@ const handler = async ({
 
         const taigaUrl = new URL(apiBaseUrl());
 
-        if (downloadUrl.hostname !== taigaUrl.hostname) {
-          throw new Error(`Refusing to download attachment from host "${downloadUrl.hostname}": does not match Taiga host "${taigaUrl.hostname}".`);
+        if (downloadUrl.origin !== taigaUrl.origin) {
+          throw new Error(`Refusing to download attachment from "${downloadUrl.origin}": does not match Taiga origin "${taigaUrl.origin}".`);
         }
 
         let buffer: Buffer;
@@ -343,11 +349,7 @@ const handler = async ({
 
         if (!attachmentId) throw new Error('attachmentId is required for op "delete".');
 
-        const id = Number(attachmentId);
-
-        if (!id || Number.isNaN(id)) {
-          throw new Error(`Invalid attachment ID "${attachmentId}".`);
-        }
+        const id = attachmentPathId(attachmentId);
 
         const targetType: ItemTypeKey = type === 'story' ? 'user_story' : type;
         const meta = itemType(targetType);

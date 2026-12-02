@@ -36,6 +36,8 @@ import { createSuccessResponse, guard } from '../utils.js';
 
 type WorkType = 'issue' | 'story' | 'task' | 'epic';
 
+const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+
 async function timeLogNudge(type: 'task' | 'issue', id: number, projectId: number): Promise<string> {
   if (requestedToolNames()?.includes('activity') === false) return '';
 
@@ -103,7 +105,7 @@ async function buildFilters(type: WorkType, projectId: number, filters: FilterOp
   }
 
   if (filters.sprint !== undefined) {
-    params.milestone = await resolveSprintId(projectId, filters.sprint);
+    params.milestone = (await resolveSprintId(projectId, filters.sprint)) ?? 'null';
   }
 
   if (filters.status !== undefined) {
@@ -139,6 +141,25 @@ async function buildFilters(type: WorkType, projectId: number, filters: FilterOp
   return params;
 }
 
+async function postTaskAddons(taskId: number, points: JsonValue | undefined, priorityId: number | undefined): Promise<string[]> {
+  const addons: Array<[string, string, JsonBody]> = [];
+
+  if (points !== undefined) addons.push(['points', API_ENDPOINTS.TASK_POINTS, { task: taskId, value: points }]);
+
+  if (priorityId !== undefined) addons.push(['priority', API_ENDPOINTS.TASK_PRIORITY, { task: taskId, priority: priorityId }]);
+  const failed: string[] = [];
+
+  for (const [name, path, body] of addons) {
+    try {
+      await post(path, body);
+    } catch (error) {
+      failed.push(`${name} (${error instanceof Error ? error.message : String(error)})`);
+    }
+  }
+
+  return failed;
+}
+
 interface TaxonomyCache {
   types?: TaigaTaxonomyItem[];
   priorities?: TaigaTaxonomyItem[];
@@ -169,6 +190,13 @@ interface BatchItemFailure {
   item: WorkItemInputFields;
   error: string;
 }
+
+interface BatchItemWarning {
+  item: WorkItemInputFields;
+  failed: string[];
+}
+
+const addonWarning = (failed: string[]): string => `task created, but ${failed.join(' and ')} not saved: set them with op=update`;
 
 async function buildPayload(
   type: WorkType,
@@ -203,7 +231,11 @@ async function buildPayload(
     payload.points = await resolvePointsPayload(projectId, fields.points);
   }
 
-  if (fields.color !== undefined) payload.color = fields.color;
+  if (fields.color !== undefined) {
+    if (!HEX_COLOR.test(String(fields.color))) throw new Error(`Color "${fields.color}" must be #rgb or #rrggbb.`);
+
+    payload.color = fields.color;
+  }
 
   if (fields.status !== undefined) {
     if (taxonomyCache?.statuses) {
@@ -367,7 +399,7 @@ const inputSchema = z.object({
   description: z.string().optional().describe('Item description markdown'),
   status: z.string().optional().describe('Status name'),
   assignee: z.union([z.string(), z.array(z.string())]).optional().describe('Assignee username, email, full name, ID, "me", or array for stories'),
-  sprint: z.union([z.number().int(), z.string()]).optional().describe('Sprint ID or name ("none" to clear)'),
+  sprint: z.union([z.number().int(), z.string()]).optional().describe('Sprint ID or name ("none" clears; in list, the backlog)'),
   tags: z.array(z.string()).optional().describe('Tags array'),
   priority: z.string().optional().describe('Priority name (issues and tasks)'),
   severity: z.string().optional().describe('Severity name (issues only)'),
@@ -380,6 +412,7 @@ const inputSchema = z.object({
   blocked: z.boolean().optional().describe('Mark item as blocked or unblocked'),
   blockedNote: z.string().optional().describe('Reason the item is blocked'),
   dueDate: z.string().optional().describe('Due date YYYY-MM-DD ("none" to clear)'),
+  color: z.string().optional().describe('Epic color #rgb or #rrggbb'),
   items: z
     .array(z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null(), z.array(z.string())])))
     .max(MAX_BATCH_SIZE)
@@ -435,6 +468,7 @@ const handler = async ({
   blocked,
   blockedNote,
   dueDate,
+  color,
 }: Args): Promise<CallToolResult> => {
   const { key: internalKey, plural } = TYPES[type];
   const meta = ITEM_TYPES[internalKey];
@@ -504,6 +538,7 @@ const handler = async ({
       const storyCache = new Map<string, TaigaWorkItem>();
       const createdList: TaigaWorkItem[] = [];
       const failedList: BatchItemFailure[] = [];
+      const warningList: BatchItemWarning[] = [];
 
       let batchSprint: number | null | undefined;
 
@@ -533,18 +568,13 @@ const handler = async ({
           }
 
           const created = await post<TaigaWorkItem>(meta.path, payload);
+          createdList.push(created);
 
           if (type === 'task') {
-            if (it.points !== undefined) {
-              await post(API_ENDPOINTS.TASK_POINTS, { task: created.id, value: it.points });
-            }
+            const failed = await postTaskAddons(created.id, it.points, prioId);
 
-            if (prioId !== undefined) {
-              await post(API_ENDPOINTS.TASK_PRIORITY, { task: created.id, priority: prioId });
-            }
+            if (failed.length > 0) warningList.push({ item: it, failed });
           }
-
-          createdList.push(created);
         } catch (err) {
           failedList.push({ item: it, error: err instanceof Error ? err.message : String(err) });
         }
@@ -566,6 +596,14 @@ const handler = async ({
 
         for (const f of failedList) {
           lines.push(`- ${f.item.subject || 'item'}: ${f.error}`);
+        }
+      }
+
+      if (warningList.length > 0) {
+        lines.push('Warnings:');
+
+        for (const w of warningList) {
+          lines.push(`- ${w.item.subject || 'item'}: ${addonWarning(w.failed)}`);
         }
       }
 
@@ -600,6 +638,7 @@ const handler = async ({
       blocked,
       blockedNote,
       dueDate,
+      color,
     });
 
     payload.project = projectId;
@@ -611,18 +650,10 @@ const handler = async ({
       : undefined;
 
     const created = await post<TaigaWorkItem>(meta.path, payload);
+    const failed = type === 'task' ? await postTaskAddons(created.id, points, prioId) : [];
+    const warning = failed.length > 0 ? `\nWarning: ${addonWarning(failed)}.` : '';
 
-    if (type === 'task') {
-      if (points !== undefined) {
-        await post(API_ENDPOINTS.TASK_POINTS, { task: created.id, value: points });
-      }
-
-      if (prioId !== undefined) {
-        await post(API_ENDPOINTS.TASK_PRIORITY, { task: created.id, priority: prioId });
-      }
-    }
-
-    return createSuccessResponse(`Created ${meta.label.toLowerCase()}:\n${workLine(created)}`);
+    return createSuccessResponse(`Created ${meta.label.toLowerCase()}:\n${workLine(created)}${warning}`);
   }
 
   if (op === 'update') {
@@ -649,6 +680,7 @@ const handler = async ({
       blocked,
       blockedNote,
       dueDate,
+      color,
     });
 
     const hasTaskAddonWrite = type === 'task' && (points !== undefined || priority !== undefined);

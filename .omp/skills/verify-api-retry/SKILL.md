@@ -8,7 +8,7 @@ description: Model-check the login, 401 retry and 429 retry loop in src/api.ts, 
 **Rule.** One `send()` call, behind every `request()` and `getPage()`, sends at most 4 HTTP requests, logs in at most twice, waits for at most 2 throttle retries, and ends.
 **Harm.** If the bound breaks, one rejected token or one rate limit turns into a request storm against pmdashboard, or a tool call that never returns.
 
-A second rule is the reason this model exists: with two requests in flight and a revoked token, both should end up served. They do not. See the known findings.
+A second rule is the reason this model exists: with two requests in flight and a revoked token, both end up served, and one revocation costs one re-login.
 
 ## Run
 
@@ -23,35 +23,26 @@ Read every TLC result with `/skill:statechart`. Give it a scratch copy of the sp
 | Scenario | Requests | What differs |
 | --- | --- | --- |
 | `single` | 1 | The server may revoke the token up to 3 times, at any point. |
-| `pair` | 2 | The code as written. Revoked once. |
-| `pairfixed` | 2 | The same, with a handler that clears only the token its own request used and retries even when another request already cleared it. |
+| `pair` | 2 | Revoked once. |
 
-| Rule | `single` | `pair` | `pairfixed` | Meaning |
-| --- | --- | --- | --- | --- |
-| `SendsBounded` | holds | holds | holds | A request sends at most 4 times. |
-| `SleepsBounded` | holds | holds | holds | A request sleeps for at most `MaxThrottle` = 2 retries. |
-| `LoginsBounded` | holds | holds | holds | A request logs in at most twice. |
-| `Terminates` | holds | holds | holds | Every request ends (liveness, weak fairness). |
-| `NoSpurious401` | holds | **violated, known finding** | holds | A request fails with 401 only after its one retry. |
-| `FreshTokenKept` | holds | **violated, known finding** | holds | A 401 handler never discards a token another request obtained after this request was sent. |
+| Rule | `single` | `pair` | Meaning |
+| --- | --- | --- | --- |
+| `SendsBounded` | holds | holds | A request sends at most 4 times. |
+| `SleepsBounded` | holds | holds | A request sleeps for at most `MaxThrottle` = 2 retries. |
+| `LoginsBounded` | holds | holds | A request logs in at most twice. |
+| `Terminates` | holds | holds | Every request ends (liveness, weak fairness). |
+| `NoSpurious401` | holds | holds | A request fails with 401 only after its one retry. |
+| `FreshTokenKept` | holds | holds | A 401 handler never discards a token another request obtained after this request was sent. |
 
-The check also runs four broken variants of the spec and requires each to be caught: `no-throttle-decrement`, `retry-401-forever`, `ignore-cached-token` and `unbounded-429-loop`. A rule that no broken variant can fail would prove nothing.
+The check also runs five broken variants of the spec and requires each to be caught: `no-throttle-decrement`, `retry-401-forever`, `ignore-cached-token`, `unbounded-429-loop`, and `legacy-401-handler`. A rule that no broken variant can fail would prove nothing.
 
-## Known findings
+`legacy-401-handler` is the handler the code had before: it retried a 401 only while the cached token was non-null, and it cleared the token whatever the failed request had used. With two requests in flight that fails the second request (`NoSpurious401`) or throws away the fresh token (`FreshTokenKept`).
 
-**1. The second 401 fails (`NoSpurious401`).**
-1. The cached token has been revoked on the server. Requests A and B both send with it.
-2. The server answers A with 401. `send()` sets `token = null` and calls `fetchRequest` again, which logs in.
-3. The server answers B with 401. The catch block tests `status === 401 && token`. `token` is `null`, so B skips the retry branch.
-4. B throws `GET /second failed (HTTP 401)`. Credentials were fine. A re-login would have served it.
+## The 401 handler
 
-`resolvePointsPayload` (two `getMetadata` calls in `Promise.all`), the wiki `list` op and `getMetadata` pairs send such concurrent requests.
+`send()` clears the cached token only when it still equals the token the failed request sent (`FetchError.bearer`), then retries once. It retries even when another request already cleared the token, and `getToken` then reuses a newer token or logs in. The invariant checks `RETRY-4` and `RETRY-5` in `test/invariantTest.ts` replay both orders against the real code with `gate()`. The variants `second-401-needs-live-token` and `late-401-clears-fresh-token` in `verify/invariants/mutants.mjs` put each bug back and must be caught.
 
-**2. A late 401 throws away the fresh token (`FreshTokenKept`).** Same start, but A's login finishes before B's 401 arrives. B sees a non-null `token`, clears it, and logs in again. One revocation costs two re-logins, and every re-login also runs `clearMetadata()`.
-
-Both are replayed against the real code in `test/invariantTest.ts` as `RETRY-4` and `RETRY-5`. `npm test` runs them. They stay green while the finding exists. When they report `no counterexample found`, the code was fixed: move them to `holds(...)`, move the two `pair` rules to `holds` in `check.sh`, and delete this section. The `concurrent-401-generation-guard` variant in `verify/invariants/mutants.mjs` is a working fix: it counts logins and clears the token only when no login has happened since the failed request was sent.
-
-Never move a rule into the known list, and never flip a `pair` expectation, to make a run pass. A new violation is a bug report, not a change to the model.
+Never weaken a rule, and never mark a rule as expected-violated, to make a run pass. A new violation is a bug report, not a change to the model.
 
 ## Model to code
 
@@ -61,15 +52,15 @@ The spec is `verify/api-retry/ApiRetry.tla`. Each action is one step that anothe
 | --- | --- |
 | `Get` | `getToken`, taking the cached token (`token && Date.now() < tokenExpiresAt`) or starting a login |
 | `Login` | `login` setting `token = data.auth_token`, then `getToken` re-reading `token`. One step: only one microtask separates them, and no interleaving reached it in 120 tries against the real code. |
-| `Send` | `fetchData` in `fetchRequest`. The server answers by the token sent: 401 for a revoked one |
-| `Recv` | the `catch` in `send`: `401 && token` retry branch, `429` branch with `parseRetryAfter` and `MAX_THROTTLE_WAIT_MS`, any other status |
+| `Send` | `fetchData` in `fetchRequest`, after `buildApiUrl` accepted the path. The server answers by the token sent: 401 for a revoked one |
+| `Recv` | the `catch` in `send`: the `401` branch (clear the token only if it equals `fetchError.bearer`, retry once), the `429` branch with `parseRetryAfter` and `MAX_THROTTLE_WAIT_MS`, any other status |
 | `Wait` | `sleep(wait)` then `continue` |
 | `Revoke` | the server dropping every token issued so far (`MaxRevokes` times) |
 | `429short`, `429long` | `Retry-After` at most or over `MAX_THROTTLE_WAIT_MS` (5 s) |
 
 ## Scope
 
-TLC explores every interleaving of these steps for 1 or 2 requests, with the server answering 200, 401, 429 (short or long) or 500 on each send. `single`: 96 states. `pair`: 13,983 states.
+TLC explores every interleaving of these steps for 1 or 2 requests, with the server answering 200, 401, 429 (short or long) or 500 on each send. `single`: 96 states. `pair`: about 14,000 states.
 
 It assumes:
 - Login always succeeds. A failed login throws from `login` and never enters the retry loop.

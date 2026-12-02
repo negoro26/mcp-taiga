@@ -47,10 +47,10 @@ export function isConfigured(): boolean {
   return Boolean(process.env.TAIGA_USERNAME && process.env.TAIGA_PASSWORD);
 }
 
-export function isReadOnly(): boolean {
-  const flag = (process.env.TAIGA_READONLY ?? '').trim().toLowerCase();
+const READONLY_OFF = ['', '0', 'false', 'no', 'off'];
 
-  return flag === '1' || flag === 'true' || flag === 'yes';
+export function isReadOnly(): boolean {
+  return !READONLY_OFF.includes((process.env.TAIGA_READONLY ?? '').trim().toLowerCase());
 }
 
 export function requestedToolNames(): string[] | null {
@@ -68,11 +68,19 @@ class FetchError extends Error {
     readonly status: number,
     readonly detail: TaigaErrorBody | undefined,
     readonly retryAfterMs: number | null,
+    readonly bearer: string | null,
     message: string,
   ) {
     super(message);
     this.name = 'FetchError';
   }
+}
+
+function hasDotSegment(path: string): boolean {
+  const pathname = path.split('?')[0].split('#')[0];
+
+  return pathname.split('\t').join('').split('\n').join('').split('\r').join('').split('/')
+    .some((segment) => ['.', '..'].includes(segment.split('%2e').join('.').split('%2E').join('.')));
 }
 
 function buildApiUrl(path: string, params?: QueryParams): string {
@@ -81,7 +89,16 @@ function buildApiUrl(path: string, params?: QueryParams): string {
   base.hash = '';
 
   if (!base.pathname.endsWith('/')) base.pathname += '/';
+
+  if (path.includes('\\') || hasDotSegment(path)) {
+    throw new Error(`Refusing path "${path}": it contains a backslash or a "." or ".." segment.`);
+  }
+
   const url = new URL(path.replace(/^\/+/, ''), base);
+
+  if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
+    throw new Error(`Refusing path "${path}": it leaves the Taiga API.`);
+  }
 
   for (const [key, value] of Object.entries(params ?? {})) {
     if (value !== null && value !== undefined) url.searchParams.append(key, String(value));
@@ -106,10 +123,10 @@ async function fetchData(url: string, init: RequestInit): Promise<Response> {
   return globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
 }
 
-function responseError(response: Response, detail: TaigaErrorBody | undefined): FetchError {
+function responseError(response: Response, detail: TaigaErrorBody | undefined, bearer: string | null): FetchError {
   const message = response.statusText || `Request failed with status code ${response.status}`;
 
-  return new FetchError(response.status, detail, parseRetryAfter(response.headers.get('retry-after')), message);
+  return new FetchError(response.status, detail, parseRetryAfter(response.headers.get('retry-after')), bearer, message);
 }
 
 function apiError(error: Error, action: string): ApiError {
@@ -141,7 +158,7 @@ export async function login(username: string, password: string): Promise<AuthRes
       body: JSON.stringify({ type: 'normal', username, password }),
     });
 
-    if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response));
+    if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response), null);
     const data = await parseResponse<AuthResponse>(response);
     const { auth_token: authToken, refresh: _refresh, ...profile } = data;
     token = authToken;
@@ -214,10 +231,12 @@ async function fetchRequest<T>(method: string, path: string, options: RequestOpt
     throw new Error(`Refusing ${method} ${path}: TAIGA_READONLY is enabled.`);
   }
 
+  const url = buildApiUrl(path, options.params);
   const headers = new Headers(options.headers);
 
   if (!options.paginate) headers.set('x-disable-pagination', 'true');
-  headers.set('Authorization', `Bearer ${await getToken()}`);
+  const bearer = await getToken();
+  headers.set('Authorization', `Bearer ${bearer}`);
   const init: RequestInit = { method, headers };
 
   if (options.data !== undefined) {
@@ -231,9 +250,9 @@ async function fetchRequest<T>(method: string, path: string, options: RequestOpt
     }
   }
 
-  const response = await fetchData(buildApiUrl(path, options.params), init);
+  const response = await fetchData(url, init);
 
-  if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response));
+  if (!response.ok) throw responseError(response, await parseResponse<TaigaErrorBody>(response), bearer);
 
   return { body: await parseResponse<T>(response), headers: response.headers };
 }
@@ -249,8 +268,8 @@ async function send<T>(method: string, path: string, options: RequestOptions): P
       const fetchError = err instanceof FetchError ? err : undefined;
       const status = fetchError?.status;
 
-      if (status === 401 && token) {
-        token = null;
+      if (fetchError?.status === 401) {
+        if (token === fetchError.bearer) token = null;
 
         try {
           return await fetchRequest<T>(method, path, options);

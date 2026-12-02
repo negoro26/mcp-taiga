@@ -102,10 +102,8 @@ async function main() {
   }));
 
   for (const { mutant, verdict, detail } of selected.map((entry) => results.find((result) => result.mutant === entry))) {
-    const label = mutant.kind === 'fix' ? 'finding fixed' : 'code broken';
-
     if (verdict !== 'caught') status = 1;
-    console.log(`${verdict.padEnd(7)}  ${mutant.name}  (${label}) -> ${detail}`);
+    console.log(`${verdict.padEnd(7)}  ${mutant.name} -> ${detail}`);
   }
 
   const covered = new Set(selected.flatMap((mutant) => mutant.catches));

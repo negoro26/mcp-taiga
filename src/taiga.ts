@@ -1,6 +1,7 @@
 
 import { authenticatedUser, get, getMetadata, patch } from './api.js';
 import { API_ENDPOINTS, ERROR_MESSAGES } from './constants.js';
+import { oneLine } from './format.js';
 import type {
   ApiError,
   ItemTypeKey,
@@ -76,7 +77,7 @@ export async function resolveWikiPage(page: string | number, project?: string | 
 
 export async function resolveProject(projectIdentifier: string | number): Promise<TaigaProject> {
   if (isNumericId(projectIdentifier)) {
-    return get<TaigaProject>(`${API_ENDPOINTS.PROJECTS}/${projectIdentifier}`);
+    return get<TaigaProject>(`${API_ENDPOINTS.PROJECTS}/${String(projectIdentifier).trim()}`);
   }
 
   return get<TaigaProject>(`${API_ENDPOINTS.PROJECTS}/by_slug`, { slug: projectIdentifier });
@@ -155,6 +156,10 @@ export async function projectUserNames(projectId: number): Promise<Map<number, s
   return new Map(users.map((u) => [u.id, u.full_name_display || u.full_name || u.username || `#${u.id}`]));
 }
 
+function memberLabel(user: TaigaUser): string {
+  return `${oneLine(user.username || user.full_name_display || user.full_name) || 'unnamed'} (id ${user.id})`;
+}
+
 export async function resolveMemberId(projectId: number, assignee: string | number): Promise<number> {
   const wanted = String(assignee).trim();
 
@@ -164,9 +169,17 @@ export async function resolveMemberId(projectId: number, assignee: string | numb
 
   const users = await listProjectUsers(projectId);
   const needle = wanted.toLowerCase();
+  const sameUsername = users.filter((u) => u.username === wanted);
 
-  const match = users.find((u) => [u.username, u.full_name, u.full_name_display, u.email]
-    .some((value) => value?.toLowerCase() === needle));
+  const matches = sameUsername.length === 1
+    ? sameUsername
+    : users.filter((u) => [u.username, u.full_name, u.full_name_display, u.email].some((value) => value?.toLowerCase() === needle));
+
+  if (matches.length > 1) {
+    throw new Error(`"${oneLine(assignee)}" matches several members: ${matches.map(memberLabel).join(', ')}. Use a username or a numeric id.`);
+  }
+
+  const [match] = matches;
 
   if (!match) {
     const known = users.map((u) => u.username).filter(Boolean).join(', ');
@@ -234,26 +247,23 @@ export async function patchItem<T>(
   }
 }
 
-const SPRINT_CLEAR_SENTINELS = new Set(['null', 'none', 'remove']);
+const SPRINT_CLEAR_WORDS = ['null', 'none', 'remove'];
 
-export async function resolveSprintId(
-  projectId: string | number,
-  identifier: string | number,
-): Promise<number | null> {
-  if (identifier === undefined || identifier === null) {
-    throw new Error('Sprint identifier cannot be empty.');
-  }
+export function isSprintClearWord(identifier: string | number): boolean {
+  return SPRINT_CLEAR_WORDS.includes(String(identifier).trim().toLowerCase());
+}
 
-  const raw = String(identifier).trim();
+function sprintText(identifier: string | number): string {
+  const raw = identifier === undefined || identifier === null ? '' : String(identifier).trim();
 
   if (!raw) {
     throw new Error('Sprint identifier cannot be empty.');
   }
 
-  if (SPRINT_CLEAR_SENTINELS.has(raw.toLowerCase())) {
-    return null;
-  }
+  return raw;
+}
 
+async function lookupSprintId(projectId: string | number, raw: string): Promise<number> {
   if (isNumericId(raw)) {
     return Number(raw);
   }
@@ -261,7 +271,13 @@ export async function resolveSprintId(
   const project = await resolveProjectId(projectId);
   const sprints = await get<TaigaMilestone[]>(API_ENDPOINTS.MILESTONES, { project });
   const wanted = raw.toLowerCase();
-  const match = sprints.find((s) => s.name?.toLowerCase() === wanted);
+  const matches = sprints.filter((s) => s.name?.toLowerCase() === wanted);
+
+  if (matches.length > 1) {
+    throw new Error(`Sprint name "${oneLine(raw)}" matches several sprints: ${matches.map((s) => `${oneLine(s.name)} (id ${s.id})`).join(', ')}. Pass the numeric id.`);
+  }
+
+  const [match] = matches;
 
   if (!match) {
     const available = sprints.map((s) => s.name).join(', ');
@@ -269,6 +285,25 @@ export async function resolveSprintId(
   }
 
   return match.id;
+}
+
+export async function resolveSprintId(
+  projectId: string | number,
+  identifier: string | number,
+): Promise<number | null> {
+  const raw = sprintText(identifier);
+
+  return isSprintClearWord(raw) ? null : lookupSprintId(projectId, raw);
+}
+
+export async function findSprintId(projectId: string | number, identifier: string | number): Promise<number> {
+  const raw = sprintText(identifier);
+
+  if (isSprintClearWord(raw)) {
+    throw new Error(`"${raw}" clears a sprint and names none here. A sprint literally named "${raw}" can only be chosen by its numeric id.`);
+  }
+
+  return lookupSprintId(projectId, raw);
 }
 
 export async function currentSprintId(projectId: number): Promise<number | null> {

@@ -93,7 +93,7 @@ Run `/mcp test taiga` or `/mcp list` to verify the server. OMP configuration liv
 
 ## Tools
 
-The server exposes seven tools and 34 operation pairs. Set `TAIGA_TOOLS=projects,work,sprints` to expose only a subset of tools, or `TAIGA_READONLY=1` to refuse all non-GET mutations.
+The server exposes seven tools and 34 operation pairs. Set `TAIGA_TOOLS=projects,work,sprints` to expose only a subset of tools, or `TAIGA_READONLY=1` to refuse all non-GET mutations. Read-only fails closed: it is off only when unset, empty, or `0`, `false`, `no`, `off` (any case); every other value turns it on.
 
 | Tool | Operations | Key arguments |
 | --- | --- | --- |
@@ -109,21 +109,24 @@ The server exposes seven tools and 34 operation pairs. Set `TAIGA_TOOLS=projects
 
 - Projects accept a numeric ID or slug.
 - Work items accept a numeric ID or a `#reference`, and those mean different things. A bare number is always an ID; `#42` is always a reference in the given project. There is no fallback between them.
-- New user stories and tasks join the project's current open sprint unless you pass `sprint`. Pass `sprint: "none"` to create them unsprinted. Issues and epics are never placed automatically, and epics are only created or linked when you ask for one.
-- Members accept an ID, username, full name, or `me`.
+- New user stories and tasks join the project's current open sprint unless you pass `sprint`. Pass `sprint: "none"` to create them unsprinted. In `work list`, `sprint: "none"` lists the backlog. `sprints get`, `stats`, `review`, and `close_preview` refuse `none`, `null`, and `remove`; a sprint literally named that is reachable by numeric ID only. Issues and epics are never placed automatically, and epics are only created or linked when you ask for one.
+- Members accept an ID, username, full name, or `me`. An exact username wins. Any other name that matches several members, and a sprint name that matches several sprints, is refused with the candidates and their IDs.
 - Statuses, priorities, severities, issue types, and sprint names resolve to Taiga IDs.
+- Epics accept `color` as `#rgb` or `#rrggbb`; other types refuse it.
+- Creating a task can succeed while saving its points or priority fails. The result then reports the task as created and carries a warning that names the failed add-on.
 - Batch work-item creation accepts at most 20 items.
 - `attachments.download` returns metadata by default. Set `includeContent: true` to return bytes, or set `savePath` to write them locally.
 - Listings return dense plain text. Empty lists are successful results. A work-item list returns at most 50 rows; its header reads `user stories in myproject: 50 of 312`, so the true total is always visible and a higher `limit` can be requested.
 
 ## Safety and reliability
 
-- 401 responses trigger one token refresh and retry.
+- 401 responses trigger one retry with a fresh or newer token. A late 401 never discards a token that another request obtained after the failed request was sent.
 - 429 responses retry at most twice and honor `Retry-After`. Waits longer than five seconds fail with a retry message.
 - 5xx responses are not retried because a write may already have succeeded.
 - Project, user, and taxonomy metadata is cached for 60 seconds.
 - Requests time out after 30 seconds.
-- Attachment downloads reject redirects, cap reads at 10 MB, require the Taiga hostname, and do not send the bearer token to media hosts.
+- Request paths with a backslash or a `.` or `..` segment are refused, as is any path that would leave the API base.
+- Attachment downloads reject redirects, cap reads at 10 MB, require the Taiga origin (scheme, host, and port), and do not send the bearer token to media hosts.
 - File downloads refuse to overwrite an existing file.
 - Deletes accept one target at a time. Batch creation does not imply batch deletion.
 - Writes to someone else's work are refused before the request is sent. `work.update`, `link`, and `unlink` require you to be the item's creator or its assignee. `work.delete`, `wiki.update`, and `wiki.delete` require you to be the creator. `attachments.delete` requires you to be the file's uploader, not the owner of the item it sits on. `comments.edit` and `comments.delete` require you to be the comment's author. A record Taiga returns without an owner is refused rather than assumed, and a relationship target must sit in the same project as the item being changed.
