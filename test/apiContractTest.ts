@@ -281,6 +281,7 @@ const rows: Row[] = [
   }),
   row('a list with limit renders that many rows and the full total', 'work list', { type: 'issue', ...p1, limit: 1 }, { list: [': 1 of 3', WORK_RECORD], lines: 2 }),
   row('an unfiltered list is capped at the default page size and reports the true total', 'work list', { type: 'issue', ...p1, q: 'bulk' }, { list: [': 50 of 60', WORK_RECORD], lines: 51 }),
+  row('a limit above the server page cap still returns that many rows and the true total', 'work list', { type: 'issue', ...p1, q: 'huge', limit: 1050 }, { list: [': 1050 of 1100', WORK_RECORD], text: ['Huge issue 1050'], lines: 1051 }),
   row('a server that ignores paging is sliced locally and still reports the full total', 'work list', { type: 'issue', ...p1, q: 'nopage' }, { list: [': 50 of 60', WORK_RECORD], lines: 51 }),
   row('an empty list is one header line, not an error', 'work list', { type: 'issue', ...p1, q: 'empty' }, { list: [': 0'], lines: 1 }),
   row('story list sends assigned_users (never assigned_to), watchers, epic, sprint and closed filters and names every co-assignee', 'work list', {

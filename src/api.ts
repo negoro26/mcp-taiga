@@ -287,8 +287,15 @@ export async function request<T>(method: string, path: string, options: RequestO
 export async function getPage<T>(path: string, params: QueryParams, size: number): Promise<{ items: T[]; total: number }> {
   const { body, headers } = await send<T[]>('GET', path, { params: { ...params, page: 1, page_size: size }, paginate: true });
   const count = headers.get('x-pagination-count');
+  const total = count === null ? body.length : Number(count);
 
-  return count === null ? { items: body.slice(0, size), total: body.length } : { items: body, total: Number(count) };
+  if (count !== null && body.length < Math.min(size, total)) {
+    const all = await get<T[]>(path, params);
+
+    return { items: all.slice(0, size), total: all.length };
+  }
+
+  return { items: body.slice(0, size), total };
 }
 
 export const get = <T>(path: string, params?: QueryParams): Promise<T> => request<T>('GET', path, { params });
