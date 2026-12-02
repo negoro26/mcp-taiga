@@ -54,9 +54,9 @@ export const noUnknownParametersRule = defineRule({
         const annotation = annotationOf(parameter);
         if (annotation == null || !containsUnknown(annotation.typeAnnotation)) continue;
         const binding = bindingOf(parameter);
-        const name = context.sourceCode.text
-          .slice(binding.start, binding.typeAnnotation?.start ?? binding.end)
-          .trimEnd();
+        const name = binding.type === "Identifier"
+          ? binding.name
+          : context.sourceCode.text.slice(binding.start, binding.typeAnnotation?.start ?? binding.end).trimEnd();
         const isPredicateSubject =
           predicate?.type === "TSTypePredicate" &&
           predicate.parameterName.type === "Identifier" &&
