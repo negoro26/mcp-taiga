@@ -97,4 +97,4 @@ The one known finding left is the ownership add-on gap in `verify-work-update-ow
 
 Write `holds(id, title, run)` in `test/invariantTest.ts`; `run` throws on a counterexample. Then add a variant to `verify/invariants/mutants.mjs` that puts the bug back and names the check in `catches`. `npm run verify:invariants` must show it caught. A check that no variant can fail is a draft. Never weaken a property to get a green run: a new counterexample is a bug report.
 
-Last confirmed against the code at commit `46a635f`. When any file in `src/` changes, run all three commands. A stale variant means the code it patched moved: re-read the check against the new code, then update the variant.
+Last confirmed against the code at commit `cbf84f7`. When any file in `src/` changes, run all three commands. A stale variant means the code it patched moved: re-read the check against the new code, then update the variant.
